@@ -649,9 +649,9 @@ fn code_lang(pre: &Handle) -> Option<String> {
 fn image(n: &Handle, ctx: &Ctx) -> Option<Block> {
     let src = attr(n, "src")?.trim().to_string();
     let l = src.to_ascii_lowercase();
-    let src = if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("data:image/") {
-        src
-    } else if ctx.file && (!src.is_empty() && !src.contains(':') || src.starts_with("file://")) {
+    let src = if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("data:image/")
+        || ctx.file && (!src.is_empty() && !src.contains(':') || src.starts_with("file://"))
+    {
         src
     } else {
         let p = src.strip_prefix("file://")?;
