@@ -167,6 +167,20 @@ impl Writer<'_> {
     }
 
     fn block(&mut self, b: &Block, seq: u32) -> String {
+        if self.opts.in_place && b.align != Align::Left && b.children.is_empty()
+            && !b.text.runs.iter().any(|r| r.marks.inline.is_some() || r.marks.link.as_deref().is_some_and(|l| l.starts_with("quiet-wiki:")))
+        {
+            let tag = match b.kind {
+                BlockKind::Text => Some("p"),
+                BlockKind::Heading { level, .. } if level > 0 => ["h1", "h2", "h3", "h4", "h5", "h6"].get(level as usize - 1).copied(),
+                _ => None,
+            };
+            if let Some(tag) = tag {
+                let align = if b.align == Align::Center { "center" } else { "right" };
+                let html = crate::clip_html::markdown_inline(&b.text);
+                return format!("<{tag} align=\"{align}\">{html}</{tag}>");
+            }
+        }
         let text = inline(&b.text, &mut |k| self.object_link(k));
         let text = if !self.opts.file { text } else if b.kind == BlockKind::Text && b.text.is_empty() { BLANK.into() } else if text == BLANK { format!("\\{BLANK}") } else { hold_end(text) };
         let nested = |w: &mut Self, head: String| -> String {
@@ -1181,6 +1195,15 @@ mod tests {
     }
 
     #[test]
+    fn saving_a_file_keeps_its_bom_and_mixed_line_endings() {
+        let source = "\u{feff}before\r\n\r\n<div>\n<p>One</p>\r\n<p>Two</p>\r</div>\r\n\r\nafter";
+        let mut doc = parse_file(source, "", None);
+        doc.blocks[0].text = RichText::plain("new");
+        let opts = Options { original: Some(source), ..Default::default() };
+        assert_eq!(write_file_with(&doc, "", &opts).text, source.replacen("before", "new", 1));
+    }
+
+    #[test]
     fn a_fragment_with_multiple_blocks_is_saved_once_or_rewritten_as_a_unit() {
         let source = "before\n\n<div><p align=right>One</p><p>Two</p></div>\n\nafter\n";
         let (blocks, spans) = crate::paste::markdown_to_blocks_with_lines(source, crate::paste::Off { file: true, ..Default::default() });
@@ -1195,6 +1218,7 @@ mod tests {
         assert_eq!(saved.matches("One").count(), 1);
         assert!(!saved.contains("Two"));
         assert!(saved.contains("changed inside"));
+        assert_eq!(parse_file(&saved, "", None).blocks[1].align, crate::model::Align::Right);
     }
 
     #[test]

@@ -194,7 +194,11 @@ pub fn picture_only(blocks: &[Block], dir: &Path) -> Option<(Vec<u8>, &'static s
     Some((bytes, mime))
 }
 
-fn inline(t: &RichText) -> String {
+fn inline(t: &RichText) -> String { inline_with_links(t, false) }
+
+pub(crate) fn markdown_inline(t: &RichText) -> String { inline_with_links(t, true) }
+
+fn inline_with_links(t: &RichText, file: bool) -> String {
     let mut out = String::new();
     for (r, m) in t.spans() {
         let s = match &m.inline {
@@ -224,7 +228,7 @@ fn inline(t: &RichText) -> String {
         if color.is_some() || bg.is_some() {
             x = format!("<span style=\"{}{}\">{x}</span>", color.unwrap_or_default(), bg.unwrap_or_default());
         }
-        if let Some(l) = m.link.as_ref().filter(|l| crate::paste::link_ok(l)) {
+        if let Some(l) = m.link.as_ref().filter(|l| crate::paste::link_ok(l) || file && crate::paste::relative_link(l)) {
             x = format!("<a href=\"{}\">{x}</a>", esc(l));
         }
         out.push_str(&x);

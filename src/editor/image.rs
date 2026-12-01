@@ -328,9 +328,16 @@ const SVG_EDGE: u32 = 4096;
 fn svg_tree(bytes: &[u8], text: bool) -> Option<resvg::usvg::Tree> {
     use resvg::usvg::{ImageHrefResolver, Options, Tree, fontdb};
     if bytes.len() > SVG_BYTES || !std::str::from_utf8(bytes).ok()?.trim_start_matches('\u{feff}').trim_start().starts_with('<') { return None; }
+    let embedded = ImageHrefResolver::default_data_resolver();
     let mut options = Options {
         font_family: "Arial".into(),
-        image_href_resolver: ImageHrefResolver { resolve_string: Box::new(|_, _| None), ..Default::default() },
+        image_href_resolver: ImageHrefResolver {
+            resolve_data: Box::new(move |mime, bytes, options| {
+                if bytes.starts_with(&[0x1f, 0x8b]) { return None; }
+                embedded(mime, bytes, options)
+            }),
+            resolve_string: Box::new(|_, _| None),
+        },
         ..Default::default()
     };
     if text {

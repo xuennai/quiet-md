@@ -1005,7 +1005,10 @@ fn todo_prefix(s: &str) -> Option<(bool, &str)> {
 
 fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)>>) -> Vec<Block> {
     let mut out: Vec<Block> = vec![];
-    let mut parsed = if off.file && lines.iter().any(|line| line.contains(['<', '[', '=', '-'])) { commonmark_spans(lines).into_iter().peekable() } else { Vec::new().into_iter().peekable() };
+    let needs_parser = off.file && lines.iter().any(|line| {
+        line.contains(['<', '[', '=']) || line.trim() == "---" || line.starts_with("    ") || line.starts_with('\t')
+    });
+    let mut parsed = if needs_parser { commonmark_spans(lines, off).into_iter().peekable() } else { Vec::new().into_iter().peekable() };
     let mut i = 0;
     // Ordered items continue the previous item's numbering.
     let mut last_list = false;
@@ -1017,8 +1020,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         if i >= lines.len() { break; }
         while parsed.peek().is_some_and(|(start, _, _)| *start < i) { parsed.next(); }
         if parsed.peek().is_some_and(|(start, _, _)| *start == i) {
-            let (_, end, fragment) = parsed.next().unwrap();
-            let blocks = read_html(&fragment, off);
+            let (_, end, blocks) = parsed.next().unwrap();
             if !blocks.is_empty() {
                 out.extend(blocks);
                 i = end;
@@ -1191,11 +1193,10 @@ pub fn alt_width(alt: &str) -> (&str, Option<f32>) {
 
 /// `<img src="…" alt="…" width="…">` filling the whole line, as GitHub
 /// READMEs and some editors write a picture: its alt, src and width in px
-/// CommonMark decides where raw HTML starts and ends, including HTML next to
-/// Markdown spans in a paragraph. Nested lists and quotes are parsed when
-/// their stripped contents are read by `md_blocks`.
-fn commonmark_spans(lines: &[&str]) -> Vec<(usize, usize, String)> {
-    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
+/// CommonMark supplies source ranges for HTML, indented code, Setext headings
+/// and links and pictures that need the entire file's reference definitions.
+fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)> {
+    use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
     let source = lines.join("\n");
     let starts: Vec<_> = std::iter::once(0).chain(source.match_indices('\n').map(|(i, _)| i + 1)).collect();
     let line_start = |byte| starts.partition_point(|&start| start <= byte) - 1;
@@ -1207,10 +1208,28 @@ fn commonmark_spans(lines: &[&str]) -> Vec<(usize, usize, String)> {
             Event::Start(Tag::HtmlBlock) => {
                 let start = line_start(span.start);
                 if source[starts[start]..span.start].trim().is_empty() {
-                    fragments.push((start, line_start(span.end - 1) + 1, source[span].to_string()));
+                    fragments.push((start, line_start(span.end - 1) + 1, read_html(&source[span], off)));
                 }
                 for (event, _) in events.by_ref() {
                     if event == Event::End(TagEnd::HtmlBlock) { break; }
+                }
+            }
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) if !off.code_divider => {
+                let start = line_start(span.start);
+                let end = line_start(span.end - 1) + 1;
+                let mut code = String::new();
+                for (event, _) in events.by_ref() {
+                    match event {
+                        Event::End(TagEnd::CodeBlock) => break,
+                        Event::Text(text) => code.push_str(&text),
+                        _ => {}
+                    }
+                }
+                if source[starts[start]..span.start].trim().is_empty() {
+                    let lang = crate::lang::resolve("").to_string();
+                    let code = code.strip_suffix('\n').unwrap_or(&code);
+                    let block = Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false }, RichText::plain(code));
+                    fragments.push((start, end, vec![block]));
                 }
             }
             Event::Start(tag @ (Tag::Paragraph | Tag::Heading { .. })) => {
@@ -1244,7 +1263,7 @@ fn commonmark_spans(lines: &[&str]) -> Vec<(usize, usize, String)> {
                     rendered.push(Event::End(closing));
                     let mut fragment = String::new();
                     html::push_html(&mut fragment, rendered.into_iter());
-                    fragments.push((start, end, fragment));
+                    fragments.push((start, end, read_html(&fragment, off)));
                 }
             }
             _ => {}
@@ -2039,6 +2058,23 @@ mod tests {
         }
         // Pasting keeps it as text, as with `![](…)`.
         assert!(matches!(super::markdown_to_blocks(r#"<img src="a.png">"#, super::Off::default())[0].kind, BlockKind::Text));
+    }
+
+    #[test]
+    fn commonmark_spans_and_inline_events() {
+        use crate::model::BlockKind;
+        let off = super::Off { file: true, ..Default::default() };
+        let source = "Setext title\n============\n\nRead [the reference][manual] and <em>HTML</em>.\n\n    <p>literal code</p>\n\n[manual]: https://example.com/manual";
+        let blocks = super::markdown_to_blocks(source, off);
+        assert!(matches!(blocks[0].kind, BlockKind::Heading { level: 1, .. }));
+        assert_eq!(blocks[1].text.text, "Read the reference and HTML.");
+        assert!(blocks[1].text.runs.iter().any(|r| r.marks.link.as_deref() == Some("https://example.com/manual")));
+        assert!(blocks[1].text.runs.iter().any(|r| r.marks.italic));
+        assert!(matches!(blocks[2].kind, BlockKind::Code { .. }));
+        assert_eq!(blocks[2].text.text, "<p>literal code</p>");
+        let rich = super::md_inline("**bold and *nested*** &amp; `code`");
+        assert_eq!(rich.text, "bold and nested & code");
+        assert!(rich.runs.iter().any(|r| r.marks.bold && r.marks.italic));
     }
 
     #[test]
