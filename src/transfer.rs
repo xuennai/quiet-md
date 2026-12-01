@@ -1117,7 +1117,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{BlockKind, markdown_document, percent_decode};
+    use super::{BlockKind, markdown_document};
 
     #[test]
     fn importing_many_small_notes_preserves_the_tree() {
@@ -1325,7 +1325,7 @@ mod tests {
             let file = lib.join(note);
             let text = std::fs::read_to_string(&file).unwrap();
             let link = text.split("](").nth(1).unwrap().split(')').next().unwrap();
-            assert_eq!(file.parent().unwrap().join(super::crate::markdown::percent_decode(link)).canonicalize().unwrap(), lib.join(target).canonicalize().unwrap(), "{text}");
+            assert_eq!(file.parent().unwrap().join(crate::markdown::percent_decode(link)).canonicalize().unwrap(), lib.join(target).canonicalize().unwrap(), "{text}");
             let pic = text.rsplit("](").next().unwrap().split(')').next().unwrap();
             assert!(pic.contains(".assets/") && file.parent().unwrap().join(pic).is_file(), "{text}");
         }
