@@ -1,8 +1,6 @@
 //! Line-level diff between two document versions. DocxXML is turned into
 //! plain text first, so the view compares what the reader sees rather than
-//! markup; Markdown files are compared as written. No diff crate: the LCS
-//! table is bounded, which keeps a million-character note from allocating
-//! hundreds of megabytes during a preview.
+//! markup; Markdown files are compared as written.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind { Same, Added, Removed }
@@ -13,7 +11,7 @@ pub struct Line {
     pub text: String,
 }
 
-/// Beyond this many lines the preview is truncated; the table is O(n·m).
+/// Beyond this many lines the preview is truncated.
 const MAX_LINES: usize = 1200;
 
 /// What a reader sees: block text in document order, one line per paragraph.
@@ -22,48 +20,34 @@ pub fn readable(text: &str, markdown: bool) -> String {
     crate::docxml::parse(text).map_or_else(|_| text.to_string(), |d| d.plain_text())
 }
 
-fn split(text: &str, markdown: bool) -> Vec<String> {
-    let body = readable(text, markdown);
-    let mut lines: Vec<String> = body.lines().map(str::to_string).collect();
-    if lines.len() > MAX_LINES {
-        lines.truncate(MAX_LINES);
-        lines.push(format!("… 仅显示前 {MAX_LINES} 行 / only the first {MAX_LINES} lines"));
-    }
+fn split<'a>(body: &'a str, overflow: &'a str) -> Vec<&'a str> {
+    let mut lines: Vec<_> = body.lines().take(MAX_LINES + 1).collect();
+    if lines.len() > MAX_LINES { lines[MAX_LINES] = overflow; }
     lines
 }
 
 pub fn diff(old: &str, new: &str, markdown: bool) -> Vec<Line> {
-    let a = split(old, markdown);
-    let b = split(new, markdown);
-    let (n, m) = (a.len(), b.len());
-    let w = m + 1;
-    let mut dp = vec![0u32; (n + 1) * w];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            dp[i * w + j] = if a[i] == b[j] {
-                dp[(i + 1) * w + j + 1] + 1
-            } else {
-                dp[(i + 1) * w + j].max(dp[i * w + j + 1])
-            };
-        }
-    }
-    let mut out = Vec::with_capacity(n + m);
-    let (mut i, mut j) = (0, 0);
-    while i < n && j < m {
-        if a[i] == b[j] {
-            out.push(Line { kind: Kind::Same, text: a[i].clone() });
-            i += 1; j += 1;
-        } else if dp[(i + 1) * w + j] >= dp[i * w + j + 1] {
-            out.push(Line { kind: Kind::Removed, text: a[i].clone() });
-            i += 1;
+    let overflow = format!("… 仅显示前 {MAX_LINES} 行 / only the first {MAX_LINES} lines");
+    let (old, new) = (readable(old, markdown), readable(new, markdown));
+    let (a, b) = (split(&old, &overflow), split(&new, &overflow));
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    for op in similar::capture_diff_slices(similar::Algorithm::Myers, &a, &b) {
+        let mut append = |lines: &[&str], kind| out.extend(lines.iter().map(|text| Line { kind, text: (*text).into() }));
+        if matches!(op, similar::DiffOp::Equal { .. }) {
+            append(&a[op.old_range()], Kind::Same);
         } else {
-            out.push(Line { kind: Kind::Added, text: b[j].clone() });
-            j += 1;
+            append(&a[op.old_range()], Kind::Removed);
+            append(&b[op.new_range()], Kind::Added);
         }
     }
-    while i < n { out.push(Line { kind: Kind::Removed, text: a[i].clone() }); i += 1 }
-    while j < m { out.push(Line { kind: Kind::Added, text: b[j].clone() }); j += 1 }
     out
+}
+
+/// The ordered exact matches shared by history, sync and Markdown saving.
+pub(crate) fn equal_pairs<T: Eq + std::hash::Hash>(old: &[T], new: &[T]) -> impl Iterator<Item = (usize, usize)> + use<T> {
+    similar::capture_diff_slices(similar::Algorithm::Myers, old, new).into_iter()
+        .filter(|op| matches!(op, similar::DiffOp::Equal { .. }))
+        .flat_map(|op| op.old_range().zip(op.new_range()))
 }
 
 pub fn counts(lines: &[Line]) -> (usize, usize) {

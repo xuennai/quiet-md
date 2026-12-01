@@ -322,6 +322,56 @@ fn decode(path: &Path, cap: u32) -> Decoded {
 /// is), shrunk while decoding as `decode` does (board image sources).
 pub fn decode_rgba(path: &Path, cap: u32) -> Option<image::RgbaImage> { shrunk(path, cap).ok().map(|(im, _, _)| im.into_rgba8()) }
 
+const SVG_BYTES: usize = 2 * 1024 * 1024;
+const SVG_EDGE: u32 = 4096;
+
+fn svg_tree(bytes: &[u8], text: bool) -> Option<resvg::usvg::Tree> {
+    use resvg::usvg::{ImageHrefResolver, Options, Tree, fontdb};
+    if bytes.len() > SVG_BYTES || !std::str::from_utf8(bytes).ok()?.trim_start_matches('\u{feff}').trim_start().starts_with('<') { return None; }
+    let mut options = Options {
+        font_family: "Arial".into(),
+        image_href_resolver: ImageHrefResolver { resolve_string: Box::new(|_, _| None), ..Default::default() },
+        ..Default::default()
+    };
+    if text {
+        static FONTS: std::sync::OnceLock<Arc<fontdb::Database>> = std::sync::OnceLock::new();
+        options.fontdb = FONTS.get_or_init(|| {
+            let mut db = fontdb::Database::new();
+            #[cfg(not(target_family = "wasm"))]
+            db.load_system_fonts();
+            db.load_font_data(include_bytes!("../../assets/fonts/excalidraw/Assistant-Regular.ttf").to_vec());
+            db.set_sans_serif_family("Assistant");
+            Arc::new(db)
+        }).clone();
+    }
+    Tree::from_data(bytes, &options).ok()
+}
+
+fn svg_picture(bytes: &[u8], cap: u32) -> Option<(image::DynamicImage, u32, u32)> {
+    let tree = svg_tree(bytes, true)?;
+    let size = tree.size();
+    let cap = if cap == 0 { SVG_EDGE } else { cap.min(SVG_EDGE) };
+    let scale = (cap as f32 / size.width().max(size.height())).min(1.);
+    let w = (size.width() * scale).ceil().max(1.) as u32;
+    let h = (size.height() * scale).ceil().max(1.) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    let rgba = pixmap.pixels().iter().flat_map(|p| { let c = p.demultiply(); [c.red(), c.green(), c.blue(), c.alpha()] }).collect();
+    let image = image::RgbaImage::from_raw(w, h, rgba)?;
+    Some((image.into(), size.width().ceil() as u32, size.height().ceil() as u32))
+}
+
+fn picture_dimensions(path: &Path) -> Option<(f32, f32)> {
+    image::ImageReader::open(path).ok().and_then(|r| r.with_guessed_format().ok())
+        .and_then(|r| r.into_dimensions().ok()).map(|(w, h)| (w as f32, h as f32))
+        .or_else(|| {
+            if path.fs_metadata().ok()?.len() > SVG_BYTES as u64 { return None; }
+            let bytes = fdl_core::vfs::read(path).ok()?;
+            let size = svg_tree(&bytes, false)?.size();
+            Some((size.width(), size.height()))
+        })
+}
+
 /// `path` decoded with its long edge at most `cap` (0: as is), with the
 /// file's own size.
 fn shrunk(path: &Path, cap: u32) -> Result<(image::DynamicImage, u32, u32), ImageCacheError> {
@@ -330,7 +380,10 @@ fn shrunk(path: &Path, cap: u32) -> Result<(image::DynamicImage, u32, u32), Imag
         Some(p) => p,
         None => {
             let bytes = fdl_core::vfs::read(path)?;
-            let format = image::guess_format(&bytes)?;
+            let format = match image::guess_format(&bytes) {
+                Ok(format) => format,
+                Err(err) => return svg_picture(&bytes, cap).ok_or_else(|| err.into()),
+            };
             let jpeg = if format == image::ImageFormat::Jpeg && cap > 0 {
                 std::panic::catch_unwind(|| decode_jpeg(&bytes, cap)).ok().flatten()
             } else { None };
@@ -632,11 +685,7 @@ impl ImageUi {
         if let Some(d) = self.dims.borrow().get(p) {
             return *d;
         }
-        let d = image::ImageReader::open(p)
-            .ok()
-            .and_then(|r| r.with_guessed_format().ok())
-            .and_then(|r| r.into_dimensions().ok())
-            .map(|(w, h)| (w as f32, h as f32));
+        let d = picture_dimensions(p);
         self.dims.borrow_mut().insert(p.to_path_buf(), d);
         d
     }
@@ -674,6 +723,7 @@ fn geometry(width: Option<f32>, height: Option<f32>, crop: Option<[f32; 4]>, nat
     let (w, h) = match (width, height, natural) {
         (Some(w), Some(h), _) if w > 0. && h > 0. => (w, h),
         (Some(w), _, Some((nw, nh))) if w > 0. && nw > 0. => (w, w * (nh * frh) / (nw * frw)),
+        (_, Some(h), Some((nw, nh))) if h > 0. && nh > 0. => (h * (nw * frw) / (nh * frh), h),
         (_, _, Some((nw, nh))) if nw > 0. && nh > 0. => (nw * frw, nh * frh),
         _ => FALLBACK,
     };
@@ -762,7 +812,7 @@ fn error_el(w: f32, h: f32, missing: bool, blocked: bool, border: Hsla, retry: O
 
 impl R<'_> {
     pub(super) fn image(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> AnyElement {
-        let BlockKind::Image { src, width, height, caption, crop, .. } = &b.kind else { return div().into_any_element() };
+        let BlockKind::Image { src, width, height, caption, link, crop, .. } = &b.kind else { return div().into_any_element() };
         let ed = self.ed;
         let ui = &ed.img;
         let id = b.id;
@@ -877,6 +927,7 @@ impl R<'_> {
                 .absolute()
                 .inset_0()
         });
+        let link = link.as_ref().filter(|l| !self.ghost && (crate::paste::link_ok(l) || crate::paste::relative_link(l))).cloned();
         let image_box = div()
             .id(("image-box", id.0))
             .relative()
@@ -892,6 +943,12 @@ impl R<'_> {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |e, ev: &MouseDownEvent, window, cx| {
+                    if let Some(link) = &link && ev.click_count == 1 && (e.read_only || ev.modifiers.secondary(cx)) {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        e.follow_link(link.clone(), cx);
+                        return;
+                    }
                     // A click on the selected image opens the viewer.
                     if ev.click_count == 1 && !ev.modifiers.shift && e.img.crop.is_none() && e.image_active(id, e.focus.is_focused(window)) {
                         cx.stop_propagation();
@@ -2250,7 +2307,7 @@ fn download(url: &str, dest: &Path) -> bool {
     let fetched = curl.status().is_ok_and(|s| s.success());
     drop(curl);
     let ok = fetched
-        && image::ImageReader::open(&tmp).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.into_dimensions().ok()).is_some()
+        && picture_dimensions(&tmp).is_some()
         && fdl_core::vfs::rename(&tmp, dest).is_ok();
     if !ok {
         let _ = fdl_core::vfs::remove_file(&tmp);
@@ -2260,7 +2317,7 @@ fn download(url: &str, dest: &Path) -> bool {
 
 /// Crops and turns the image `rot` quarter turns counter-clockwise (BGRA).
 fn decode_rotated(path: &Path, crop: [f32; 4], rot: u8) -> Option<Arc<RenderImage>> {
-    let im = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let (im, _, _) = shrunk(path, 0).ok()?;
     let (w, h) = (im.width() as f32, im.height() as f32);
     let im = if crop == FULL {
         im
@@ -2312,7 +2369,7 @@ pub(crate) fn clipboard_image_data(img: &gpui::Image) -> Result<(std::borrow::Co
 fn image_block_named(assets: &Path, bytes: &[u8], ext: &str, name: Option<&str>) -> Result<Block, &'static str> {
     let path = store_image_in(assets, bytes, ext, name)?;
     let mut b = Block::new(
-        BlockKind::Image { src_kind: "src".into(), src: path.to_string_lossy().to_string(), width: None, height: None, caption: None, crop: None },
+        BlockKind::Image { src_kind: "src".into(), src: path.to_string_lossy().to_string(), width: None, height: None, caption: None, link: None, crop: None },
         RichText::default(),
     );
     b.align = Align::Center;
@@ -2457,10 +2514,19 @@ mod tests {
     use gpui::ImageFormat;
 
     fn img(src: &str) -> Block {
-        Block::new(BlockKind::Image { src_kind: "src".into(), src: src.into(), width: None, height: None, caption: None, crop: None }, RichText::default())
+        Block::new(BlockKind::Image { src_kind: "src".into(), src: src.into(), width: None, height: None, caption: None, link: None, crop: None }, RichText::default())
     }
 
     /// #220: pasted web images to fetch, nested ones too, each once; local and inline ones stay out.
+    #[test]
+    fn svg_badge_decodes_without_a_filename_extension() {
+        let badge = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="20"><rect width="100" height="20" fill="#4c1"/><text x="5" y="14" font-family="sans-serif" fill="white">release</text></svg>"##;
+        let (image, w, h) = super::svg_picture(badge, 50).unwrap();
+        assert_eq!((w, h, image.width(), image.height()), (100, 20, 50, 10));
+        assert!(image.into_rgba8().pixels().any(|p| p[0] > 150 && p[1] > 150 && p[2] > 150));
+        assert!(super::svg_picture(b"<html>not a picture</html>", 50).is_none());
+    }
+
     #[test]
     fn finds_pasted_remote_images() {
         let mut quote = Block::text("q");

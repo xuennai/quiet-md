@@ -371,26 +371,6 @@ fn mask(id: &'static str, dialog: impl IntoElement, close: impl Fn(&mut Workspac
 /// The radio: `design::Radio`.
 pub(crate) fn radio(on: bool) -> crate::design::Radio { crate::design::Radio::new(on) }
 
-/// Percent-escapes in a Markdown link (`%20` and friends).
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok())
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
-}
-
 /// Relative and `file://` image links of an imported file, made absolute.
 fn resolve_images(blocks: &mut [Block], base: &Path) {
     for b in blocks.iter_mut() {
@@ -406,7 +386,7 @@ fn resolve_images(blocks: &mut [Block], base: &Path) {
         }
         let path = match crate::markdown::file_url(src) {
             Some(p) => p,
-            None => crate::markdown::found_source(src, |s| base.join(percent_decode(s))),
+            None => crate::markdown::found_source(src, |s| base.join(crate::markdown::percent_decode(s))),
         };
         *src = path.to_string_lossy().to_string();
     }
@@ -1292,7 +1272,7 @@ mod tests {
         assert!(matches!(doc.blocks[1].kind, BlockKind::Bullet));
         assert!(matches!(&doc.blocks[3].kind, BlockKind::Image { src, .. } if src == "https://e.com/a.png"));
         assert!(matches!(doc.blocks[4].kind, BlockKind::Heading { level: 2, .. }));
-        assert_eq!(percent_decode("a%20b%E5%9B%BE.png"), "a b图.png");
+        assert_eq!(crate::markdown::percent_decode("a%20b%E5%9B%BE.png"), "a b图.png");
         let _ = fdl_core::vfs::remove_dir_all(dir);
     }
 
@@ -1345,7 +1325,7 @@ mod tests {
             let file = lib.join(note);
             let text = std::fs::read_to_string(&file).unwrap();
             let link = text.split("](").nth(1).unwrap().split(')').next().unwrap();
-            assert_eq!(file.parent().unwrap().join(super::percent_decode(link)).canonicalize().unwrap(), lib.join(target).canonicalize().unwrap(), "{text}");
+            assert_eq!(file.parent().unwrap().join(super::crate::markdown::percent_decode(link)).canonicalize().unwrap(), lib.join(target).canonicalize().unwrap(), "{text}");
             let pic = text.rsplit("](").next().unwrap().split(')').next().unwrap();
             assert!(pic.contains(".assets/") && file.parent().unwrap().join(pic).is_file(), "{text}");
         }

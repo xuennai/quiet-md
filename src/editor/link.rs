@@ -543,10 +543,14 @@ impl Editor {
         if let Some(url) = self.link_ui.click.take()
             && self.core.sel.is_collapsed()
         {
-            if url.starts_with("quiet-wiki:") || crate::paste::relative_link(&url) && !url.starts_with("www.") {
-                cx.emit(super::view::EditorEvent::OpenRelative(url));
-            } else if !open(cx, &normalize(&url)) { self.toast_kind(ToastKind::Info, not_opened(), cx); }
+            self.follow_link(url, cx);
         }
+    }
+
+    pub(super) fn follow_link(&mut self, url: String, cx: &mut Context<Self>) {
+        if url.starts_with("quiet-wiki:") || crate::paste::relative_link(&url) && !url.starts_with("www.") {
+            cx.emit(super::view::EditorEvent::OpenRelative(url));
+        } else if !open(cx, &normalize(&url)) { self.toast_kind(ToastKind::Info, not_opened(), cx); }
     }
 
     /// Window rects of the link under the pointer (pointer cursor).

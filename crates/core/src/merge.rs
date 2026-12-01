@@ -73,45 +73,18 @@ fn head(b: &Block) -> String {
     key(&h)
 }
 
-/// Beyond this many blocks in one stretch the LCS table is not worth it; the
-/// stretch is then aligned by its common ends only.
-const MAX_LCS: usize = 3000;
 /// Dice coefficient of character bigrams at or above which a block of the same
 /// kind counts as the same block edited.
 const SIMILAR: f32 = 0.5;
 
 /// For each base block, its counterpart on one side, in order.
 fn align(base: &[Block], side: &[Block], bk: &[String], sk: &[String]) -> Vec<Option<usize>> {
-    let (n, m) = (base.len(), side.len());
-    let mut map = vec![None; n];
-    let mut pre = 0;
-    while pre < n && pre < m && bk[pre] == sk[pre] { map[pre] = Some(pre); pre += 1 }
-    let mut suf = 0;
-    while suf < n - pre && suf < m - pre && bk[n - 1 - suf] == sk[m - 1 - suf] { map[n - 1 - suf] = Some(m - 1 - suf); suf += 1 }
-    let (a, b) = (pre..n - suf, pre..m - suf);
-    let mut exact: Vec<(usize, usize)> = vec![];
-    if a.len() * b.len() <= MAX_LCS * MAX_LCS / 4 && !a.is_empty() && !b.is_empty() {
-        let (h, w) = (a.len(), b.len() + 1);
-        let mut dp = vec![0u32; (h + 1) * w];
-        for i in (0..h).rev() {
-            for j in (0..b.len()).rev() {
-                dp[i * w + j] = if bk[a.start + i] == sk[b.start + j] { dp[(i + 1) * w + j + 1] + 1 } else { dp[(i + 1) * w + j].max(dp[i * w + j + 1]) };
-            }
-        }
-        let (mut i, mut j) = (0, 0);
-        while i < h && j < b.len() {
-            if bk[a.start + i] == sk[b.start + j] { exact.push((a.start + i, b.start + j)); i += 1; j += 1 }
-            else if dp[(i + 1) * w + j] >= dp[i * w + j + 1] { i += 1 }
-            else { j += 1 }
-        }
-    }
-    // The gaps between exact matches: pair edited blocks.
-    let mut from = (a.start, b.start);
-    exact.push((a.end, b.end));
-    for &(i, j) in &exact {
-        pair_edited(base, side, from.0..i, from.1..j, &mut map);
-        if i < a.end { map[i] = Some(j) }
-        from = (i + 1, j + 1);
+    let mut map = vec![None; base.len()];
+    let (mut old, mut new) = (0, 0);
+    for (i, j) in crate::diff::equal_pairs(bk, sk).chain(std::iter::once((base.len(), side.len()))) {
+        pair_edited(base, side, old..i, new..j, &mut map);
+        if i < base.len() { map[i] = Some(j); }
+        (old, new) = (i + 1, j + 1);
     }
     map
 }

@@ -6,14 +6,18 @@ use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
 pub fn html_to_blocks(html: &str) -> Vec<Block> {
+    read_html(html, Off::default())
+}
+
+fn read_html(html: &str, off: Off) -> Vec<Block> {
     let Ok(dom) = html5ever::parse_document(RcDom::default(), Default::default()).from_utf8().read_from(&mut html.as_bytes()) else {
         return vec![];
     };
     let root = find(&dom.document, "body").unwrap_or_else(|| dom.document.clone());
     let mut out = vec![];
-    container(&root, &Ctx::default(), &mut out);
+    container(&root, &Ctx { file: off.file, alt: off.alt, ..Ctx::default() }, &mut out);
     // Markdown typed into another app's rich text still converts (inline).
-    if !has_class(&dom.document, "lark-doc") {
+    if !off.file && !has_class(&dom.document, "lark-doc") {
         reparse_markdown(&mut out);
     }
     out
@@ -103,6 +107,8 @@ const BLOCK: &[&str] = &[
 struct Ctx {
     marks: Marks,
     align: Option<Align>,
+    file: bool,
+    alt: bool,
 }
 
 fn tag(n: &Handle) -> Option<String> {
@@ -168,6 +174,7 @@ fn word_marker(n: &Handle) -> Option<String> {
 }
 
 fn align_of(n: &Handle, st: &[(String, String)]) -> Option<Align> {
+    if tag(n).as_deref() == Some("center") { return Some(Align::Center); }
     let v = st.iter().find(|(k, _)| k == "text-align").map(|(_, v)| v.clone()).or_else(|| attr(n, "align"))?;
     match v.trim().to_ascii_lowercase().as_str() {
         "center" | "-webkit-center" => Some(Align::Center),
@@ -188,7 +195,7 @@ fn inline_ctx(n: &Handle, t: &str, st: &[(String, String)], ctx: &Ctx) -> Ctx {
         "s" | "strike" | "del" => m.strike = true,
         "code" | "kbd" | "samp" | "tt" => m.code = true,
         "a" => {
-            if let Some(h) = attr(n, "href").map(|h| h.trim().to_string()).filter(|h| link_ok(h)) {
+            if let Some(h) = attr(n, "href").map(|h| h.trim().to_string()).filter(|h| link_ok(h) || ctx.file && relative_link(h)) {
                 m.link = Some(h);
             }
         }
@@ -316,7 +323,7 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                 }
                 "img" => {
                     flush(para, ctx, out);
-                    out.extend(image(n));
+                    out.extend(image(n, &bctx));
                 }
                 "hr" => {
                     flush(para, ctx, out);
@@ -470,8 +477,14 @@ fn flush(para: &mut RichText, ctx: &Ctx, out: &mut Vec<Block>) {
     if end <= start {
         return;
     }
-    // A `<br>` starts a new block.
     let t = t.slice(start..end);
+    if ctx.file {
+        let mut b = Block::new(BlockKind::Text, t);
+        b.align = ctx.align.unwrap_or_default();
+        out.push(b);
+        return;
+    }
+    // A `<br>` starts a new block on HTML clipboard import.
     let mut at = 0;
     for line in t.text.split('\n') {
         let mut b = Block::new(BlockKind::Text, t.slice(at..at + line.len()));
@@ -623,48 +636,33 @@ fn code_lang(pre: &Handle) -> Option<String> {
     None
 }
 
-fn image(n: &Handle) -> Option<Block> {
+fn image(n: &Handle, ctx: &Ctx) -> Option<Block> {
     let src = attr(n, "src")?.trim().to_string();
     let l = src.to_ascii_lowercase();
     let src = if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("data:image/") {
         src
+    } else if ctx.file && (!src.is_empty() && !src.contains(':') || src.starts_with("file://")) {
+        src
     } else {
         let p = src.strip_prefix("file://")?;
-        percent_decode(p)
+        percent_encoding::percent_decode_str(p).decode_utf8_lossy().into_owned()
     };
+    let width = ctx.file.then(|| width_px(n)).flatten();
+    let height = ctx.file.then(|| attr(n, "height")?.trim().trim_end_matches("px").parse::<f32>().ok().filter(|h| h.is_finite() && *h > 0.)).flatten();
+    let caption = if ctx.alt { attr(n, "alt").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) } else { None };
     let mut b = Block::new(
-        BlockKind::Image { src_kind: "src".into(), src, width: None, height: None, caption: None, crop: None },
+        BlockKind::Image { src_kind: "src".into(), src, width, height, caption, link: ctx.marks.link.clone(), crop: None },
         RichText::default(),
     );
-    b.align = Align::Center;
+    b.align = ctx.align.unwrap_or(Align::Center);
     Some(b)
-}
-
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && s.is_char_boundary(i + 3)
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
-        {
-            out.push(v);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn width_px(n: &Handle) -> Option<f32> {
     let st = style(n);
     let v = st.iter().find(|(k, _)| k == "width").map(|(_, v)| v.clone()).or_else(|| attr(n, "width"))?;
     let v = v.trim();
-    v.strip_suffix("px").unwrap_or(v).trim().parse::<f32>().ok().filter(|w| *w > 0.)
+    v.strip_suffix("px").unwrap_or(v).trim().parse::<f32>().ok().filter(|w| w.is_finite() && *w > 0.)
 }
 
 /// Column widths from `<col>`s, else the first row's single-column cells.
@@ -1007,15 +1005,27 @@ fn todo_prefix(s: &str) -> Option<(bool, &str)> {
 
 fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)>>) -> Vec<Block> {
     let mut out: Vec<Block> = vec![];
+    let mut parsed = if off.file && lines.iter().any(|line| line.contains(['<', '[', '=', '-'])) { commonmark_spans(lines).into_iter().peekable() } else { Vec::new().into_iter().peekable() };
     let mut i = 0;
     // Ordered items continue the previous item's numbering.
     let mut last_list = false;
-    // Each pass adds at most one block: (blocks, line) when the pass began.
+    // Every block made by one fragment shares its original line range.
     let mut mark = (0, 0);
     loop {
-        if let Some(s) = spans.as_deref_mut() && out.len() > mark.0 { s.push((mark.1, i)); }
+        if let Some(s) = spans.as_deref_mut() { s.resize(out.len(), (mark.1, i.min(lines.len()))); }
         mark = (out.len(), i);
         if i >= lines.len() { break; }
+        while parsed.peek().is_some_and(|(start, _, _)| *start < i) { parsed.next(); }
+        if parsed.peek().is_some_and(|(start, _, _)| *start == i) {
+            let (_, end, fragment) = parsed.next().unwrap();
+            let blocks = read_html(&fragment, off);
+            if !blocks.is_empty() {
+                out.extend(blocks);
+                i = end;
+                last_list = false;
+                continue;
+            }
+        }
         let line = lines[i];
         // Blank lines are empty paragraphs (none before the first block).
         if line.trim().is_empty() {
@@ -1140,23 +1150,17 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             i += n;
             continue;
         }
-        if off.file && let Some((alt, src, width)) = image_line(body).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w) }).or_else(|| html_image_line(body)) {
+        if off.file && let Some((a, src)) = image_line(body) {
+            let (a, width) = alt_width(a);
+            let alt = md_inline(a).text;
             let caption = (off.alt && !alt.is_empty()).then_some(alt);
             let mut b = Block::new(
-                BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption, crop: None },
+                BlockKind::Image { src_kind: "src".into(), src: src.into(), width, height: None, caption, link: None, crop: None },
                 RichText::default(),
             );
             b.align = crate::model::Align::Center;
             out.push(b);
             i += 1;
-            continue;
-        }
-        // Reuse the HTML importer for complete, supported HTML elements in files.
-        // Keep one source span per block; multi-block fragments need a separate
-        // source mapping before they can safely be edited in place.
-        if off.file && let Some((b, n)) = markdown_html_block(&lines[i..]) {
-            out.push(b);
-            i += n;
             continue;
         }
         // Leading spaces stay literal.
@@ -1187,30 +1191,66 @@ pub fn alt_width(alt: &str) -> (&str, Option<f32>) {
 
 /// `<img src="…" alt="…" width="…">` filling the whole line, as GitHub
 /// READMEs and some editors write a picture: its alt, src and width in px
-/// (`auto`, percentages and the height are left to the picture itself).
-fn markdown_html_block(lines: &[&str]) -> Option<(Block, usize)> {
-    let first = lines.first()?.trim_start();
-    let name = first.strip_prefix('<')?.split(|c: char| !c.is_ascii_alphanumeric()).next()?.to_ascii_lowercase();
-    if !matches!(name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "div" | "center" | "b" | "strong" | "i" | "em" | "a") {
-        return None;
+/// CommonMark decides where raw HTML starts and ends, including HTML next to
+/// Markdown spans in a paragraph. Nested lists and quotes are parsed when
+/// their stripped contents are read by `md_blocks`.
+fn commonmark_spans(lines: &[&str]) -> Vec<(usize, usize, String)> {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
+    let source = lines.join("\n");
+    let starts: Vec<_> = std::iter::once(0).chain(source.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    let line_start = |byte| starts.partition_point(|&start| start <= byte) - 1;
+    let mut fragments = vec![];
+    let parser = Parser::new_ext(&source, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES);
+    let mut events = parser.into_offset_iter();
+    while let Some((event, span)) = events.next() {
+        match event {
+            Event::Start(Tag::HtmlBlock) => {
+                let start = line_start(span.start);
+                if source[starts[start]..span.start].trim().is_empty() {
+                    fragments.push((start, line_start(span.end - 1) + 1, source[span].to_string()));
+                }
+                for (event, _) in events.by_ref() {
+                    if event == Event::End(TagEnd::HtmlBlock) { break; }
+                }
+            }
+            Event::Start(tag @ (Tag::Paragraph | Tag::Heading { .. })) => {
+                let start = line_start(span.start);
+                let end = line_start(span.end - 1) + 1;
+                let top = source[starts[start]..span.start].trim().is_empty();
+                let closing = tag.to_end();
+                let setext = matches!(tag, Tag::Heading { .. }) && !source[span.clone()].trim_start().starts_with('#');
+                let mut needs_events = setext;
+                let mut linked_image = false;
+                let mut link = false;
+                let mut rendered = vec![Event::Start(tag)];
+                for (event, _) in events.by_ref() {
+                    if event == Event::End(closing) { break; }
+                    match &event {
+                        Event::InlineHtml(html) => needs_events |= !["<br>", "<br/>", "<br />", "<u>", "</u>"].iter().any(|t| html.eq_ignore_ascii_case(t)),
+                        Event::Start(Tag::Link { link_type, .. }) => {
+                            link = true;
+                            needs_events |= !matches!(link_type, pulldown_cmark::LinkType::Inline);
+                        }
+                        Event::End(TagEnd::Link) => link = false,
+                        Event::Start(Tag::Image { link_type, .. }) => {
+                            linked_image |= link;
+                            needs_events |= !matches!(link_type, pulldown_cmark::LinkType::Inline);
+                        }
+                        _ => {}
+                    }
+                    rendered.push(event);
+                }
+                if top && (needs_events || linked_image) {
+                    rendered.push(Event::End(closing));
+                    let mut fragment = String::new();
+                    html::push_html(&mut fragment, rendered.into_iter());
+                    fragments.push((start, end, fragment));
+                }
+            }
+            _ => {}
+        }
     }
-    let close = format!("</{name}>");
-    let n = lines.iter().position(|line| line.trim_end().to_ascii_lowercase().ends_with(&close))? + 1;
-    let html = lines[..n].join("\n");
-    let mut blocks = html_to_blocks(&html);
-    if blocks.len() != 1 { return None; }
-    Some((blocks.remove(0), n))
-}
-
-fn html_image_line(s: &str) -> Option<(String, String, Option<f32>)> {
-    if !s.get(..4)?.eq_ignore_ascii_case("<img") || !s.ends_with('>') { return None; }
-    let dom = html5ever::parse_document(RcDom::default(), Default::default()).from_utf8().read_from(&mut s.as_bytes()).ok()?;
-    let body = find(&dom.document, "body")?;
-    let kids = body.children.borrow();
-    let [img] = &kids[..] else { return None };
-    if tag(img).as_deref() != Some("img") { return None; }
-    let src = attr(img, "src")?.trim().to_string();
-    (!src.is_empty()).then(|| (attr(img, "alt").unwrap_or_default().trim().to_string(), src, width_px(img)))
+    fragments
 }
 
 /// A quote that is really a callout: GitHub's / Obsidian's `[!NOTE] Title`
@@ -1415,6 +1455,56 @@ pub(crate) fn char_ref(s: &str) -> Option<(char, usize)> {
 }
 
 pub fn md_inline(s: &str) -> RichText {
+    // Quiet's inline objects, input-method punctuation, underline and bare
+    // URLs have their own syntax. They may occur inside a marked span.
+    if s.contains(['$', '~', '<', '【', '＊', '\n']) || s.contains("[[") || s.contains("[^")
+        || s.contains("![") || s.contains("&#") || s.contains("://") || s.contains("www.")
+    {
+        return legacy_md_inline(s);
+    }
+    if !s.contains(['*', '_', '`', '[', '\\', '&']) { return RichText::plain(s); }
+    commonmark_inline(s).unwrap_or_else(|| legacy_md_inline(s))
+}
+
+fn commonmark_inline(s: &str) -> Option<RichText> {
+    use pulldown_cmark::{Event, Parser, Tag};
+    // Parse as inline content even when the text starts with a delimiter
+    // with a different meaning at the beginning of a Markdown block.
+    let leading = s.len() - s.trim_start_matches([' ', '\t']).len();
+    let tail = s.trim_end_matches([' ', '\t']);
+    if leading >= tail.len() { return Some(RichText::plain(s)); }
+    let source = format!("x {}", &tail[leading..]);
+    let mut events = Parser::new(&source);
+    if events.next()? != Event::Start(Tag::Paragraph) { return None; }
+    let Event::Text(first) = events.next()? else { return None; };
+    let mut out = RichText::plain(&s[..leading]);
+    let mut stack = vec![Marks::default()];
+    out.push(first.strip_prefix("x ")?, Marks::default());
+    for event in events {
+        let marks = stack.last()?.clone();
+        match event {
+            Event::Start(tag) => {
+                let mut m = marks;
+                match tag {
+                    Tag::Emphasis => m.italic = true,
+                    Tag::Strong => m.bold = true,
+                    Tag::Link { dest_url, .. } => m.link = Some(dest_url.into_string()),
+                    _ => return None,
+                }
+                stack.push(m);
+            }
+            Event::End(pulldown_cmark::TagEnd::Paragraph) => {}
+            Event::End(_) => { stack.pop(); }
+            Event::Text(text) => out.push(&text, marks),
+            Event::Code(text) => out.push(&text, Marks { code: true, ..marks }),
+            _ => return None,
+        }
+    }
+    out.push(&s[tail.len()..], Marks::default());
+    Some(out)
+}
+
+fn legacy_md_inline(s: &str) -> RichText {
     let mut out = RichText::default();
     let mut plain = String::new();
     let flush = |plain: &mut String, out: &mut RichText| {

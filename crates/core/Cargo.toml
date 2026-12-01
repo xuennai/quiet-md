@@ -25,6 +25,9 @@ rustc-hash = "2.1"
 web-time = { version = "1", features = ["serde"] }
 html5ever = "0.27"
 markup5ever_rcdom = "0.3"
+percent-encoding = "2.3"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+similar = { version = "3.2", default-features = false }
 miniz_oxide = "0.9"
 sha1_smol = "1.0"
 

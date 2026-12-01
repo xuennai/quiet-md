@@ -782,6 +782,8 @@ pub enum BlockKind {
         width: Option<f32>,
         height: Option<f32>,
         caption: Option<String>,
+        /// The link around an image in a Markdown or HTML document.
+        link: Option<String>,
         /// Visible part as [left, top, right, bottom] fractions of the full
         /// image (the `image.crop` attribute); None: uncropped.
         crop: Option<[f32; 4]>,
@@ -1099,7 +1101,10 @@ impl Document {
     /// Every link (`[text](url)`), in order, tables' cells included.
     pub fn links(&self) -> Vec<String> {
         let mut out = vec![];
-        self.for_each_block(|b| out.extend(b.text.runs.iter().filter_map(|r| r.marks.link.clone())));
+        self.for_each_block(|b| {
+            if let BlockKind::Image { link: Some(link), .. } = &b.kind { out.push(link.clone()); }
+            out.extend(b.text.runs.iter().filter_map(|r| r.marks.link.clone()));
+        });
         out
     }
 
@@ -1107,6 +1112,10 @@ impl Document {
     pub fn map_links(&mut self, f: &mut dyn FnMut(&str) -> Option<String>) -> bool {
         fn walk(blocks: &mut [Block], f: &mut dyn FnMut(&str) -> Option<String>, changed: &mut bool) {
             for b in blocks {
+                if let BlockKind::Image { link, .. } = &mut b.kind && let Some(next) = link.as_deref().and_then(&mut *f) {
+                    *link = Some(next);
+                    *changed = true;
+                }
                 if b.text.runs.iter().any(|r| r.marks.link.is_some()) {
                     let mut out = RichText::default();
                     for (r, m) in b.text.spans() {

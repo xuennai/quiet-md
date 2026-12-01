@@ -199,10 +199,15 @@ impl Writer<'_> {
                 out.push_str("</div></div>");
             }
             BlockKind::Divider => out.push_str("<hr>"),
-            BlockKind::Image { src, width, height, caption, crop, .. } => {
+            BlockKind::Image { src, width, height, caption, link, crop, .. } => {
                 let _ = write!(out, "<div class=\"img\"{align}>");
                 match data_uri(src) {
-                    Some(uri) => out.push_str(&image(&uri, *width, *height, *crop)),
+                    Some(uri) => {
+                        let img = image(&uri, *width, *height, *crop);
+                        if let Some(link) = link.as_ref().filter(|l| crate::paste::link_ok(l)) {
+                            let _ = write!(out, "<a href=\"{}\">{img}</a>", esc(link));
+                        } else { out.push_str(&img); }
+                    }
                     None => {
                         let _ = write!(out, "<div class=\"raw\">{}</div>", esc(crate::settings::tr("图片不可用", "Image unavailable")));
                     }

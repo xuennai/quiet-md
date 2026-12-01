@@ -5,6 +5,7 @@
 //! parameter, a value that is not an id) is refused whole.
 
 use crate::block_ref;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
 pub const SCHEME: &str = "quietmd";
 
@@ -23,23 +24,15 @@ pub enum Target {
 /// A key or id as the library writes them (uuids, hashes, `local:` ids): nothing to escape into.
 fn is_id(s: &str) -> bool { !s.is_empty() && s.len() <= 200 && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c)) }
 
-fn encode(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
-}
+const QUERY_VALUE: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
 
-/// `%xx` undone; a stray `%` or bytes that are not UTF-8 refuse the link.
+/// Reject malformed escapes before applying the form-style decoding of values.
 fn decode(s: &str) -> Option<String> {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'%' => { out.push(u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()?); i += 3; }
-            b'+' => { out.push(b' '); i += 1; }
-            c => { out.push(c); i += 1; }
-        }
+    if s.match_indices('%').any(|(i, _)| !s.as_bytes().get(i + 1..i + 3).is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))) {
+        return None;
     }
-    String::from_utf8(out).ok()
+    let s = s.replace('+', " ");
+    Some(percent_decode_str(&s).decode_utf8().ok()?.into_owned())
 }
 
 impl Target {
@@ -57,7 +50,7 @@ impl Target {
             }
             Target::Trash => q.push(("view", "trash")),
         }
-        format!("{SCHEME}://open?{}", q.iter().map(|(k, v)| format!("{k}={}", encode(v))).collect::<Vec<_>>().join("&"))
+        format!("{SCHEME}://open?{}", q.iter().map(|(k, v)| format!("{k}={}", utf8_percent_encode(v, QUERY_VALUE))).collect::<Vec<_>>().join("&"))
     }
 
     /// The target of link `url`, or why it is refused.

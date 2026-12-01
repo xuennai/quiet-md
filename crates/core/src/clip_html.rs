@@ -87,11 +87,16 @@ fn block(b: &Block, dir: &Path, out: &mut String) {
         }
         BlockKind::Divider => out.push_str("<hr>"),
         BlockKind::Bullet | BlockKind::Ordered { .. } | BlockKind::Todo { .. } => return write_blocks(std::slice::from_ref(b), dir, out),
-        BlockKind::Image { src, width, caption, .. } => {
+        BlockKind::Image { src, width, caption, link, .. } => {
             let Some(url) = image_url(src, dir) else { return };
             let w = width.map(|w| format!(" width=\"{}\"", w.round())).unwrap_or_default();
             let alt = caption.as_deref().filter(|c| !c.is_empty()).map(|c| format!(" alt=\"{}\"", esc(c))).unwrap_or_default();
-            let _ = write!(out, "<p{}><img src=\"{}\"{w}{alt}></p>", align(b), esc(&url));
+            let image = format!("<img src=\"{}\"{w}{alt}>", esc(&url));
+            let image = match link.as_deref().filter(|l| crate::paste::link_ok(l)) {
+                Some(l) => format!("<a href=\"{}\">{image}</a>", esc(l)),
+                None => image,
+            };
+            let _ = write!(out, "<p{}>{image}</p>", align(b));
         }
         BlockKind::Table(t) => table(t, dir, out),
         BlockKind::Grid | BlockKind::Column { .. } => write_blocks(&b.children, dir, out),
@@ -322,7 +327,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("clip-pic-{}", std::process::id()));
         std::fs::create_dir_all(dir.join(".assets")).unwrap();
         std::fs::write(dir.join(".assets/a.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
-        let img = |src: &str| Block::new(BlockKind::Image { src_kind: "src".into(), src: src.into(), width: None, height: None, caption: None, crop: None }, Default::default());
+        let img = |src: &str| Block::new(BlockKind::Image { src_kind: "src".into(), src: src.into(), width: None, height: None, caption: None, link: None, crop: None }, Default::default());
         let (bytes, mime) = picture_only(&[img(".assets/a.png"), Block::text(""), img(".assets/a.png")], &dir).unwrap();
         assert_eq!((bytes.len(), mime), (12, "image/png"));
         assert!(picture_only(&[img(".assets/a.png"), Block::text("words")], &dir).is_none());

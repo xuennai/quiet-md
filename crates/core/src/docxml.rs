@@ -278,6 +278,7 @@ fn parse_block(e: &Element, out: &mut Vec<Block>) {
                     width: e.attr("width").and_then(|v| v.parse().ok()),
                     height: e.attr("height").and_then(|v| v.parse().ok()),
                     caption: e.attr("caption").filter(|c| !c.is_empty()).map(str::to_string),
+                    link: e.attr("link").filter(|l| !l.is_empty()).map(str::to_string),
                     crop: e.attr("crop").and_then(parse_crop),
                 },
                 RichText::default(),
@@ -927,7 +928,7 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             let view = if f.view == FileView::Preview { "Preview" } else { "Card" };
             s.push_str(&format!("<figure view-type=\"{view}\"{al}>{}</figure>\n", source_xml(f)));
         }
-        BlockKind::Image { src_kind, src, width, height, caption, crop } => {
+        BlockKind::Image { src_kind, src, width, height, caption, link, crop } => {
             s.push_str(&format!("<img {}=\"{}\"", src_kind, esc_attr(src)));
             if let Some(w) = width {
                 s.push_str(&format!(" width=\"{}\"", fmt_num(*w)));
@@ -937,6 +938,9 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             }
             if let Some(c) = caption.as_ref().filter(|c| !c.is_empty()) {
                 s.push_str(&format!(" caption=\"{}\"", esc_attr(c)));
+            }
+            if let Some(link) = link.as_ref().filter(|l| !l.is_empty()) {
+                s.push_str(&format!(" link=\"{}\"", esc_attr(link)));
             }
             if let Some(c) = crop {
                 let v: Vec<String> = c.iter().map(|x| format!("{}", (x * 10000.).round() / 10000.)).collect();

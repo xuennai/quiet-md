@@ -210,23 +210,38 @@ impl Writer<'_> {
                 indent(&format!("{emoji} {body}"), "> ")
             }
             BlockKind::Divider => "---".into(),
+            BlockKind::Image { src, caption, width, height, link, .. } if self.opts.in_place && (link.is_some() || height.is_some() || b.align != Align::Center) => {
+                let attr = html_attr;
+                let alt = caption.as_deref().filter(|c| !c.is_empty()).map(|c| format!(" alt=\"{}\"", attr(c))).unwrap_or_default();
+                let w = width.map(|w| format!(" width=\"{w}\"")).unwrap_or_default();
+                let h = height.map(|h| format!(" height=\"{h}\"")).unwrap_or_default();
+                let align = match b.align { Align::Center => "", Align::Left => " align=\"left\"", Align::Right => " align=\"right\"" };
+                let image = format!("<img src=\"{}\"{alt}{w}{h}{align}>", attr(&self.keep(src, true)));
+                if let Some(l) = link.as_deref().filter(|l| crate::paste::link_ok(l) || crate::paste::relative_link(l)) {
+                    format!("<a href=\"{}\">{image}</a>", attr(l))
+                } else { image }
+            }
             // A width Markdown has no room for: an `<img>` line, as GitHub writes one (and as it is read).
             // In a file that writes Obsidian's `![alt|300](…)`, that.
             BlockKind::Image { src, caption, width: Some(w), .. } if self.opts.in_place && self.opts.original.is_some_and(pipe_widths) => {
                 format!("![{}|{}]({})", escape(caption.as_deref().unwrap_or_default()), w.round(), link_target(&self.keep(src, true)))
             }
             BlockKind::Image { src, caption, width: Some(w), .. } if self.opts.in_place => {
-                let attr = |s: &str| s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
+                let attr = html_attr;
                 let alt = caption.as_deref().filter(|c| !c.is_empty()).map(|c| format!(" alt=\"{}\"", attr(c))).unwrap_or_default();
                 format!("<img src=\"{}\"{alt} width=\"{}\">", attr(&self.keep(src, true)), w.round())
             }
             BlockKind::Image { src, caption, .. } if self.opts.in_place => {
                 format!("![{}]({})", escape(caption.as_deref().unwrap_or_default()), link_target(&self.keep(src, true)))
             }
-            BlockKind::Image { src, caption, .. } => match self.opts.assets {
+            BlockKind::Image { src, caption, link, .. } => match self.opts.assets {
                 Some(dir) => {
                     let alt = caption.clone().unwrap_or_default();
-                    format!("![{}]({})", escape(&alt), self.image(src, dir).replace(' ', "%20"))
+                    let image = format!("![{}]({})", escape(&alt), self.image(src, dir).replace(' ', "%20"));
+                    match link.as_deref().filter(|l| crate::paste::link_ok(l) || crate::paste::relative_link(l)) {
+                        Some(l) => format!("[{image}]({})", link_target(l)),
+                        None => image,
+                    }
                 }
                 None => String::new(),
             },
@@ -453,6 +468,8 @@ fn from_dir(dir: &Path, src: &str) -> PathBuf {
     })
 }
 
+fn html_attr(s: &str) -> String { s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;") }
+
 fn link_target(s: &str) -> String {
     s.replace(' ', "%20").replace('(', "%28").replace(')', "%29")
 }
@@ -497,21 +514,7 @@ pub fn front_matter_times(front: &str) -> (Option<u64>, Option<u64>) {
 
 /// `%20` and friends in a link.
 pub fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len()
-            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok())
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+    percent_encoding::percent_decode_str(s).decode_utf8().unwrap_or(s.into()).into_owned()
 }
 
 /// Relative and `file://` image sources made absolute against `base`.
@@ -618,7 +621,7 @@ fn wiki_walk(blocks: &mut [Block], find: &mut dyn FnMut(&str) -> Option<PathBuf>
         let Some(path) = find(name) else { continue };
         // `|300` or `|300x200`: the width.
         let width = size.and_then(|s| s.trim().split('x').next()?.trim().parse::<f32>().ok()).filter(|w| *w > 0.);
-        b.kind = BlockKind::Image { src_kind: "src".into(), src: path.to_string_lossy().into_owned(), width, height: None, caption: None, crop: None };
+        b.kind = BlockKind::Image { src_kind: "src".into(), src: path.to_string_lossy().into_owned(), width, height: None, caption: None, link: None, crop: None };
         b.text = RichText::default();
     }
 }
@@ -797,7 +800,8 @@ pub fn write_file_with(doc: &Document, front: &str, opts: &Options) -> Export {
     // A file opening with a `---` line would read back as front matter.
     let misread = front.is_empty() && !front_matter(&body).0.is_empty();
     let body = match body.strip_prefix("---\n").filter(|_| misread) { Some(rest) => format!("***\n{rest}"), None => body };
-    let text = if body.trim().is_empty() { front.to_string() } else { format!("{front}{body}") };
+    let bom = if opts.original.is_some_and(|text| text.starts_with('\u{feff}')) { "\u{feff}" } else { "" };
+    let text = if body.trim().is_empty() { format!("{bom}{front}") } else { format!("{bom}{front}{body}") };
     Export { text, files: w.files, generated: vec![], missing: 0 }
 }
 
@@ -807,9 +811,8 @@ pub fn write_file_with(doc: &Document, front: &str, opts: &Options) -> Export {
 /// blank lines stay too. Only changed blocks take the written form.
 fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> String {
     let (_, body) = front_matter(original.trim_start_matches('\u{feff}'));
-    let crlf = body.contains("\r\n");
-    let norm = body.replace("\r\n", "\n");
-    let (mut blocks, spans) = crate::paste::markdown_to_blocks_with_lines(&norm, crate::paste::Off { file: true, alt: true, ..Default::default() });
+    let eol = if body.contains("\r\n") { "\r\n" } else if body.contains('\n') || !body.contains('\r') { "\n" } else { "\r" };
+    let (mut blocks, spans) = crate::paste::markdown_to_blocks_with_lines(body, crate::paste::Off { file: true, alt: true, ..Default::default() });
     if blocks.len() != spans.len() { return joined(pieces); }
     // As written, before the sources resolve and `![[…]]` embeds are found (as absolute paths):
     // those stay written as they are.
@@ -840,14 +843,45 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
             prev_list = list;
         }
     }
-    let lines: Vec<&str> = norm.split('\n').collect();
-    let text_of = |(a, b): (usize, usize)| lines[a..b].join("\n");
-    // Lines `[a, b)` as the text between two blocks (each line plus its newline).
-    let gap = |a: usize, b: usize| -> String { std::iter::once("\n".to_string()).chain(lines[a..b].iter().map(|l| format!("{l}\n"))).collect() };
+    let mut lines = vec![];
+    let mut start = 0;
+    for (i, c) in body.match_indices(['\r', '\n']) {
+        if i < start { continue; }
+        lines.push((start, i));
+        start = i + if c == "\r" && body.as_bytes().get(i + 1) == Some(&b'\n') { 2 } else { 1 };
+    }
+    lines.push((start, body.len()));
+    let text_of = |(a, b): (usize, usize)| &body[lines[a].0..lines[b - 1].1];
+    let gap = |a: usize, b: usize| &body[lines[a - 1].1..lines[b].0];
     // Paragraphs `k - 1` and `k` of the file set off by one line break, as
     // Obsidian writes lines: a paragraph edited or added there is too (#463).
-    let tight_at = |k: usize| k > 0 && k < old.len() && old[k - 1].2 && old[k].2 && gap(old[k - 1].1.1, old[k].1.0) == "\n";
-    let matched = match_pieces(&old.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), &pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>());
+    let tight_at = |k: usize| k > 0 && k < old.len() && old[k - 1].2 && old[k].2 && old[k - 1].1.1 == old[k].1.0;
+    let mut matched = match_pieces(&old.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), &pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>());
+    // A raw fragment owns its source lines as a unit. Emit it once only
+    // when all of its blocks still match consecutively and in order.
+    let mut group_end = vec![0; old.len()];
+    let mut first = 0;
+    while first < old.len() {
+        let end = first + old[first..].partition_point(|entry| entry.1 == old[first].1);
+        group_end[first..end].fill(end);
+        first = end;
+    }
+    if old.len() == pieces.len() && matched.iter().copied().eq((0..old.len()).map(Some)) {
+        return body.to_string();
+    }
+    let mut j = 0;
+    while j < matched.len() {
+        let Some(k) = matched[j] else { j += 1; continue; };
+        let end = group_end[k];
+        if k > 0 && old[k - 1].1 == old[k].1 ||
+            !matched.get(j..j + end - k).is_some_and(|group| group.iter().copied().eq((k..end).map(Some)))
+        {
+            matched[j] = None;
+            j += 1;
+        } else {
+            j += end - k;
+        }
+    }
     // Where each piece sits in the file: its block, or for an edited one the
     // block it replaced (the next unmatched one), so the spacing around an
     // edit stays the file's too.
@@ -862,48 +896,46 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
     let mut out = String::new();
     for (j, p) in pieces.iter().enumerate() {
         let m = matched[j];
+        if let Some(k) = m && k > 0 && old[k - 1].1 == old[k].1 { continue; }
         // A changed paragraph after a paragraph, where the file's are tight:
         // the gap it took over, the one after its neighbour, or at the end
         // the one before that neighbour.
         let sep = if !strict && j > 0 && p.para && pieces[j - 1].para && p.sep == "\n\n"
             && (at[j].is_some_and(tight_at) || at[j - 1].is_some_and(|k| tight_at(k + 1) || (k + 1 == old.len() && tight_at(k)))) { "\n" } else { p.sep };
         match (j, at[j]) {
-            (0, Some(0)) => out.push_str(&lines[..old[0].1.0].iter().map(|l| format!("{l}\n")).collect::<String>()),
+            (0, Some(0)) => out.push_str(&body[..lines[old[0].1.0].0]),
             (0, _) => {}
             (_, Some(k)) if k > 0 && at[j - 1] == Some(k - 1) => {
                 // The file's spacing, when it means the same: tight (one
                 // line break) where the written form is tight, loose (a blank
                 // line or more) where it is loose. Otherwise `- a` and a new
                 // paragraph `b` would join, or one list read back as two.
-                let g = gap(old[k - 1].1.1, old[k].1.0);
-                let (lines, tight) = (g.matches('\n').count(), sep == "\n");
+                let end = old[k - 1].1.1;
+                let start = old[k].1.0;
+                let tight = sep == "\n";
                 let edited = m.is_none() || matched[j - 1].is_none();
-                let keep = if strict { (lines == 1) == tight } else { !edited || (!tight && lines >= 2) };
-                out.push_str(if keep { &g } else { sep });
+                let keep = start >= end && if strict { (start == end) == tight } else { !edited || (!tight && start > end) };
+                if keep { out.push_str(gap(end, start)); } else { out.push_str(&sep.replace('\n', eol)); }
             }
-            _ => out.push_str(sep),
+            _ => out.push_str(&sep.replace('\n', eol)),
         }
         match m {
-            Some(k) => out.push_str(&text_of(old[k].1)),
-            None => out.push_str(&p.text),
+            Some(k) => out.push_str(text_of(old[k].1)),
+            None => out.push_str(&p.text.replace('\n', eol)),
         }
     }
     // The file's own ending when its last block is still last.
     match (at.last().copied().flatten(), old.last()) {
         (Some(k), Some((_, (_, end), _))) if k + 1 == old.len() => {
-            let tail = lines[*end..].join("\n");
-            out.push('\n');
-            out.push_str(&tail);
-            if !out.ends_with('\n') { out.push('\n'); }
+            out.push_str(&body[lines[*end - 1].1..]);
         }
         _ if out.is_empty() => {}
         _ => {
             let n = out.trim_end().len();
             out.truncate(n);
-            out.push('\n');
+            out.push_str(eol);
         }
     }
-    if crlf { out = out.replace('\n', "\r\n"); }
     out
 }
 
@@ -922,31 +954,10 @@ fn reads_as(body: &str, canonical: &str, opts: &Options) -> bool {
     joined(&w.pieces(&blocks)) == canonical
 }
 
-/// For each new piece, the old one it is (longest common subsequence of
-/// equal texts). The unchanged start and end are matched first, so a
-/// typical edit leaves a small middle; a huge middle is left unmatched.
+/// For each new piece, the old piece with the same text, in document order.
 fn match_pieces(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
     let mut out = vec![None; new.len()];
-    let mut a = 0;
-    while a < old.len() && a < new.len() && old[a] == new[a] { out[a] = Some(a); a += 1; }
-    let (mut eo, mut en) = (old.len(), new.len());
-    while eo > a && en > a && old[eo - 1] == new[en - 1] { eo -= 1; en -= 1; out[en] = Some(eo); }
-    let (o, n) = (&old[a..eo], &new[a..en]);
-    if o.is_empty() || n.is_empty() || o.len() * n.len() > 4_000_000 { return out; }
-    // lcs[i][j]: the longest common subsequence of o[i..] and n[j..].
-    let w = n.len() + 1;
-    let mut lcs = vec![0u32; (o.len() + 1) * w];
-    for i in (0..o.len()).rev() {
-        for j in (0..n.len()).rev() {
-            lcs[i * w + j] = if o[i] == n[j] { lcs[(i + 1) * w + j + 1] + 1 } else { lcs[(i + 1) * w + j].max(lcs[i * w + j + 1]) };
-        }
-    }
-    let (mut i, mut j) = (0, 0);
-    while i < o.len() && j < n.len() {
-        if o[i] == n[j] { out[a + j] = Some(a + i); i += 1; j += 1; }
-        else if lcs[(i + 1) * w + j] >= lcs[i * w + j + 1] { i += 1; }
-        else { j += 1; }
-    }
+    for (i, j) in crate::diff::equal_pairs(old, new) { out[j] = Some(i); }
     out
 }
 
@@ -1141,6 +1152,52 @@ mod tests {
     /// only spaces, spaces at the start, in the middle and at the end, a line
     /// break (and a blank line) inside a paragraph.
     #[test]
+    fn both_readmes_render_html_and_keep_original_fragments_after_an_edit() {
+        for source in [include_str!("../../../README.md"), include_str!("../../../README.zh-CN.md")] {
+            let mut doc = parse_file(source, "README", None);
+            assert!(matches!(doc.blocks[0].kind, BlockKind::Heading { level: 1, .. }));
+            assert_eq!(doc.blocks[0].text.text, "Quiet");
+            assert_eq!(doc.blocks[0].align, crate::model::Align::Center);
+            assert!(doc.blocks.iter().any(|b| b.align == crate::model::Align::Center && b.text.runs.iter().any(|r| r.marks.bold)));
+            assert!(doc.links().iter().any(|l| l == "https://github.com/s1dashu/quiet-md/releases/latest"));
+            let badges = doc.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Image { src, .. } if src.starts_with("https://img.shields.io/"))).count();
+            assert!(badges >= 5, "rendered {badges} Shields.io badges");
+            assert!(doc.blocks.iter().any(|b| matches!(&b.kind, BlockKind::Image { src, height: Some(56.), link: Some(_), .. } if src.starts_with("docs/images/download-"))));
+            assert!(doc.blocks.iter().any(|b| matches!(&b.kind, BlockKind::Image { src, .. } if src.ends_with("readme-home.webp"))));
+            let opts = Options { original: Some(source), ..Default::default() };
+            assert_eq!(write_file_with(&doc, "", &opts).text, source);
+            let target = doc.blocks.iter_mut().find(|b| b.kind == BlockKind::Text && b.align == crate::model::Align::Left).unwrap();
+            let line = target.text.text.clone();
+            assert!(!line.is_empty());
+            let replacement = "Replacement paragraph for the README.";
+            target.text = RichText::plain(replacement);
+            let saved = write_file_with(&doc, "", &opts).text;
+            assert!(saved.contains(replacement));
+            let (source, saved) = (source.replace("\r\n", "\n"), saved.replace("\r\n", "\n"));
+            for fragment in source.split("\n\n").filter(|s| s.trim_start().starts_with('<')) {
+                assert!(saved.contains(fragment), "lost HTML fragment {fragment}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_fragment_with_multiple_blocks_is_saved_once_or_rewritten_as_a_unit() {
+        let source = "before\n\n<div><p align=right>One</p><p>Two</p></div>\n\nafter\n";
+        let (blocks, spans) = crate::paste::markdown_to_blocks_with_lines(source, crate::paste::Off { file: true, ..Default::default() });
+        assert_eq!(spans, [(0, 1), (2, 3), (2, 3), (4, 5)]);
+        assert_eq!(blocks[1].align, crate::model::Align::Right);
+        let mut doc = parse_file(source, "", None);
+        let options = Options { original: Some(source), ..Default::default() };
+        doc.blocks[0].text = RichText::plain("changed before");
+        assert_eq!(write_file_with(&doc, "", &options).text, source.replacen("before", "changed before", 1));
+        doc.blocks[2].text = RichText::plain("changed inside");
+        let saved = write_file_with(&doc, "", &options).text;
+        assert_eq!(saved.matches("One").count(), 1);
+        assert!(!saved.contains("Two"));
+        assert!(saved.contains("changed inside"));
+    }
+
+    #[test]
     fn blank_lines_and_spaces_read_back_as_typed() {
         use super::*;
         let doc = |t: &[&str]| Document { blocks: t.iter().map(|t| Block::text(t)).collect(), ..Default::default() };
@@ -1326,7 +1383,7 @@ mod tests {
             Block::new(BlockKind::Heading { level: 2, seq_auto: false }, RichText::plain("小节")),
             Block::new(BlockKind::Todo { done: true }, RichText::plain("done")),
             Block::new(BlockKind::Text, eq),
-            Block::new(BlockKind::Image { src_kind: "path".into(), src: ".assets/a b.png".into(), width: None, height: None, caption: None, crop: None }, RichText::default()),
+            Block::new(BlockKind::Image { src_kind: "path".into(), src: ".assets/a b.png".into(), width: None, height: None, caption: None, link: None, crop: None }, RichText::default()),
         ];
         let md = clipboard(Some("T"), &blocks, &root);
         let img = root.join(".assets/a b.png").to_string_lossy().replace(' ', "%20");
@@ -1679,7 +1736,7 @@ mod tests {
         let notes = root.join("notes");
         for d in ["notes/pics", "files", "far/away"] { crate::vfs::create_dir_all(root.join(d)).unwrap(); }
         for f in ["notes/pics/a.png", "files/b.png", "far/away/c.png"] { crate::vfs::write(root.join(f), b"png").unwrap(); }
-        let pic = |p: PathBuf, w: Option<f32>| Block::new(BlockKind::Image { src_kind: "src".into(), src: p.to_string_lossy().into_owned(), width: w, height: None, caption: None, crop: None }, RichText::default());
+        let pic = |p: PathBuf, w: Option<f32>| Block::new(BlockKind::Image { src_kind: "src".into(), src: p.to_string_lossy().into_owned(), width: w, height: None, caption: None, link: None, crop: None }, RichText::default());
         let doc = Document { blocks: vec![pic(notes.join("pics").join("a.png"), None), pic(root.join("files").join("b.png"), Some(50.)), pic(root.join("far").join("away").join("c.png"), None)], ..Default::default() };
         let want = "![](pics/a.png)\n\n<img src=\"../files/b.png\" width=\"50\">\n\n![](../far/away/c.png)\n";
         assert_eq!(write_file_with(&doc, "", &Options { dir: Some(&notes), ..Default::default() }).text, want);
