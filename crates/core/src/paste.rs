@@ -1151,6 +1151,14 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             i += 1;
             continue;
         }
+        // Reuse the HTML importer for complete, supported HTML elements in files.
+        // Keep one source span per block; multi-block fragments need a separate
+        // source mapping before they can safely be edited in place.
+        if off.file && let Some((b, n)) = markdown_html_block(&lines[i..]) {
+            out.push(b);
+            i += n;
+            continue;
+        }
         // Leading spaces stay literal.
         out.push(Block::new(BlockKind::Text, md_inline(&tabs(line.trim_end()))));
         i += 1;
@@ -1180,6 +1188,20 @@ pub fn alt_width(alt: &str) -> (&str, Option<f32>) {
 /// `<img src="…" alt="…" width="…">` filling the whole line, as GitHub
 /// READMEs and some editors write a picture: its alt, src and width in px
 /// (`auto`, percentages and the height are left to the picture itself).
+fn markdown_html_block(lines: &[&str]) -> Option<(Block, usize)> {
+    let first = lines.first()?.trim_start();
+    let name = first.strip_prefix('<')?.split(|c: char| !c.is_ascii_alphanumeric()).next()?.to_ascii_lowercase();
+    if !matches!(name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "div" | "center" | "b" | "strong" | "i" | "em" | "a") {
+        return None;
+    }
+    let close = format!("</{name}>");
+    let n = lines.iter().position(|line| line.trim_end().to_ascii_lowercase().ends_with(&close))? + 1;
+    let html = lines[..n].join("\n");
+    let mut blocks = html_to_blocks(&html);
+    if blocks.len() != 1 { return None; }
+    Some((blocks.remove(0), n))
+}
+
 fn html_image_line(s: &str) -> Option<(String, String, Option<f32>)> {
     if !s.get(..4)?.eq_ignore_ascii_case("<img") || !s.ends_with('>') { return None; }
     let dom = html5ever::parse_document(RcDom::default(), Default::default()).from_utf8().read_from(&mut s.as_bytes()).ok()?;
@@ -1927,6 +1949,17 @@ mod tests {
         }
         // Pasting keeps it as text, as with `![](…)`.
         assert!(matches!(super::markdown_to_blocks(r#"<img src="a.png">"#, super::Off::default())[0].kind, BlockKind::Text));
+    }
+
+    #[test]
+    fn markdown_embedded_html_heading() {
+        let off = super::Off { file: true, ..Default::default() };
+        let blocks = super::markdown_to_blocks("<h1>Heading</h1>\n\n<p align=\"center\"><b>Bold</b></p>", off);
+        assert_eq!(blocks.len(), 2);
+        assert!(matches!(blocks[0].kind, crate::model::BlockKind::Heading { level: 1, .. }));
+        assert_eq!(blocks[0].text.text, "Heading");
+        assert_eq!(blocks[1].text.text, "Bold");
+        assert!(blocks[1].text.runs.iter().any(|r| r.marks.bold));
     }
 
     #[test]
