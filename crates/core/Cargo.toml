@@ -30,6 +30,7 @@ pulldown-cmark = { version = "0.13", default-features = false, features = ["html
 similar = { version = "3.2", default-features = false }
 miniz_oxide = "0.9"
 sha1_smol = "1.0"
+jiff = "1.0"
 
 # The 数据表 file (`table::sqlite`); bundled, so the three platforms carry the same SQLite.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
@@ -41,7 +42,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 uuid = { version = "1.28.0", features = ["v4", "js"] }
-js-sys = "0.3"
+jiff = { version = "1.0", features = ["js", "tzdb-bundle-always"] }
 
 [lints]
 workspace = true

@@ -11,16 +11,8 @@ const DAY: i64 = 86_400_000;
 pub fn date_parts(ms: i64) -> (i64, u32, u32, u32, u32) {
     let days = ms.div_euclid(DAY);
     let rest = ms.rem_euclid(DAY) / 60_000;
-    // Howard Hinnant's civil-from-days
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (yoe + era * 400 + (m <= 2) as i64, m, d, (rest / 60) as u32, (rest % 60) as u32)
+    let (y, m, d) = crate::time::from_days(days);
+    (y, m, d, (rest / 60) as u32, (rest % 60) as u32)
 }
 
 pub fn date_ms(y: i64, m: u32, d: u32, h: u32, min: u32) -> i64 {
@@ -31,7 +23,7 @@ pub fn date_ms(y: i64, m: u32, d: u32, h: u32, min: u32) -> i64 {
 pub fn today() -> i64 { now().div_euclid(DAY) * DAY }
 
 /// Now, as wall-clock milliseconds.
-pub fn now() -> i64 { crate::time::now_ms() as i64 + crate::time::local_offset() * 1000 }
+pub fn now() -> i64 { crate::time::local_wall_ms(crate::time::now_ms() as i64) }
 
 /// `2026-11-17`, or `2026-11-17 09:30` when the value has a time of day (or `time` asks).
 pub fn iso(ms: i64, time: bool) -> String {
