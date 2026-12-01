@@ -152,7 +152,9 @@ pub(super) fn seen(p: &Path, stat: Stat, at: web_time::SystemTime) -> Seen {
 }
 
 fn contents(p: &Path) -> u64 {
-    use std::hash::{Hash, Hasher};
+    #[cfg(not(target_family = "wasm"))]
+    use std::hash::Hash;
+    use std::hash::Hasher;
     let mut h = rustc_hash::FxHasher::default();
     crate::vfs::read(p).ok().hash(&mut h);
     h.finish()

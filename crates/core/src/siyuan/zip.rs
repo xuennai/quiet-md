@@ -10,7 +10,8 @@ pub fn files(bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
     for index in 0..archive.len() {
         let entry = archive.by_index(index).map_err(|e| format!("zip 文件已损坏：{e}"))?;
         if !entry.is_file() { continue; }
-        let name = entry.name().replace('\\', "/");
+        let name = entry.name().map_err(|e| format!("zip 文件已损坏：{e}"))?.replace('\\', "/");
+        if name.contains('\0') { continue; }
         let rel = PathBuf::from(name);
         if rel.as_os_str().is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) { continue; }
         let size = entry.size();
@@ -33,8 +34,7 @@ pub fn unpack(zip: &[u8], dir: &Path) -> anyhow::Result<()> {
 }
 
 /// A deflated export for tests.
-#[cfg(test)]
-pub(super) fn pack(files: &[(&str, &[u8])]) -> Vec<u8> {
+pub fn pack(files: &[(&str, &[u8])]) -> Vec<u8> {
     use std::io::Write;
     let mut zip = ::zip::ZipWriter::new(Cursor::new(vec![]));
     let options = ::zip::write::SimpleFileOptions::default().compression_method(::zip::CompressionMethod::Deflated);
