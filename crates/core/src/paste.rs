@@ -195,7 +195,7 @@ fn inline_ctx(n: &Handle, t: &str, st: &[(String, String)], ctx: &Ctx) -> Ctx {
         "s" | "strike" | "del" => m.strike = true,
         "code" | "kbd" | "samp" | "tt" => m.code = true,
         "a" => {
-            if let Some(h) = attr(n, "href").map(|h| h.trim().to_string()).filter(|h| link_ok(h) || ctx.file && relative_link(h)) {
+            if let Some(h) = attr(n, "href").map(|h| h.trim().to_string()).filter(|h| link_ok(h) || ctx.file && (relative_link(h) || h.starts_with("quiet-wiki:"))) {
                 m.link = Some(h);
             }
         }
@@ -308,6 +308,16 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                 bctx.align = Some(a);
             }
             match t.as_str() {
+                "span" if ctx.file && let Some(source) = attr(n, "data-quiet-math") => {
+                    let mut marks = ctx.marks.clone();
+                    marks.inline = Some(crate::docxml::to_inline(InlineKind::Equation(markdown_equation_source(&source))));
+                    para.push(crate::editor::core::EQUATION, marks);
+                }
+                "span" if ctx.file && let Some(id) = attr(n, "data-quiet-footnote") => {
+                    let mut marks = ctx.marks.clone();
+                    marks.inline = Some(crate::docxml::to_inline(InlineKind::Footnote(id)));
+                    para.push(crate::editor::core::EQUATION, marks);
+                }
                 "br" => {
                     trim_end_spaces(para);
                     para.push("\n", ctx.marks.clone());
@@ -1196,12 +1206,14 @@ pub fn alt_width(alt: &str) -> (&str, Option<f32>) {
 /// CommonMark supplies source ranges for HTML, indented code, Setext headings
 /// and links and pictures that need the entire file's reference definitions.
 fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)> {
-    use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
+    use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd, html};
     let source = lines.join("\n");
     let starts: Vec<_> = std::iter::once(0).chain(source.match_indices('\n').map(|(i, _)| i + 1)).collect();
     let line_start = |byte| starts.partition_point(|&start| start <= byte) - 1;
     let mut fragments = vec![];
-    let parser = Parser::new_ext(&source, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES);
+    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_MATH | Options::ENABLE_WIKILINKS;
+    let parser = Parser::new_ext(&source, options);
     let mut events = parser.into_offset_iter();
     while let Some((event, span)) = events.next() {
         match event {
@@ -1240,17 +1252,41 @@ fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)>
                 let setext = matches!(tag, Tag::Heading { .. }) && !source[span.clone()].trim_start().starts_with('#');
                 let mut needs_events = setext;
                 let mut linked_image = false;
+                let mut wiki_image = false;
                 let mut link = false;
                 let mut rendered = vec![Event::Start(tag)];
-                for (event, _) in events.by_ref() {
+                for (mut event, range) in events.by_ref() {
                     if event == Event::End(closing) { break; }
-                    match &event {
+                    if wiki_image {
+                        if event == Event::End(TagEnd::Image) { wiki_image = false; }
+                        continue;
+                    }
+                    let raw = &source[range];
+                    match &mut event {
                         Event::InlineHtml(html) => needs_events |= !["<br>", "<br/>", "<br />", "<u>", "</u>"].iter().any(|t| html.eq_ignore_ascii_case(t)),
                         Event::Start(Tag::Link { link_type, .. }) => {
                             link = true;
-                            needs_events |= !matches!(link_type, pulldown_cmark::LinkType::Inline);
+                            if matches!(link_type, LinkType::WikiLink { .. }) {
+                                if let Some(inside) = raw.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")) {
+                                    event = Event::InlineHtml(format!("<a href=\"quiet-wiki:{}\">", crate::clip_html::esc(inside)).into());
+                                }
+                            } else { needs_events |= !matches!(link_type, LinkType::Inline); }
+                        }
+                        Event::InlineMath(math) | Event::DisplayMath(math) => {
+                            let currency = raw.starts_with('$') && !raw.starts_with("$$") && math.starts_with(|c: char| c.is_ascii_digit()) && !is_numeric_math(math);
+                            event = if currency { Event::Text(raw.into()) } else {
+                                Event::InlineHtml(format!("<span data-quiet-math=\"{}\"></span>", crate::clip_html::esc(math)).into())
+                            };
+                        }
+                        Event::FootnoteReference(id) => {
+                            event = Event::InlineHtml(format!("<span data-quiet-footnote=\"{}\"></span>", crate::clip_html::esc(id)).into());
                         }
                         Event::End(TagEnd::Link) => link = false,
+                        Event::Start(Tag::Image { link_type: LinkType::WikiLink { .. }, .. }) => {
+                            // The library resolves Obsidian embeds after parsing, with its vault paths and width rules.
+                            wiki_image = true;
+                            event = Event::Text(raw.into());
+                        }
                         Event::Start(Tag::Image { link_type, .. }) => {
                             linked_image |= link;
                             needs_events |= !matches!(link_type, pulldown_cmark::LinkType::Inline);
@@ -2064,10 +2100,13 @@ mod tests {
     fn commonmark_spans_and_inline_events() {
         use crate::model::BlockKind;
         let off = super::Off { file: true, ..Default::default() };
-        let source = "Setext title\n============\n\nRead [the reference][manual] and <em>HTML</em>.\n\n    <p>literal code</p>\n\n[manual]: https://example.com/manual";
+        let source = "Setext title\n============\n\nRead [the reference][manual] and <em>HTML</em> with $x$, [^note], and [[Page|wiki]].\n\n    <p>literal code</p>\n\n[manual]: https://example.com/manual\n\n[^note]: A footnote.";
         let blocks = super::markdown_to_blocks(source, off);
         assert!(matches!(blocks[0].kind, BlockKind::Heading { level: 1, .. }));
-        assert_eq!(blocks[1].text.text, "Read the reference and HTML.");
+        assert!(blocks[1].text.text.starts_with("Read the reference and HTML with"));
+        assert!(blocks[1].text.runs.iter().any(|r| r.marks.link.as_deref() == Some("quiet-wiki:Page|wiki")));
+        assert!(blocks[1].text.runs.iter().any(|r| matches!(r.marks.inline.as_ref().map(|i| &i.kind), Some(crate::model::InlineKind::Equation(s)) if s == "x")));
+        assert!(blocks[1].text.runs.iter().any(|r| r.marks.inline.as_ref().and_then(|i| i.footnote()) == Some("note")));
         assert!(blocks[1].text.runs.iter().any(|r| r.marks.link.as_deref() == Some("https://example.com/manual")));
         assert!(blocks[1].text.runs.iter().any(|r| r.marks.italic));
         assert!(matches!(blocks[2].kind, BlockKind::Code { .. }));

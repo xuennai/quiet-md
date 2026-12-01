@@ -224,7 +224,7 @@ impl Writer<'_> {
                 indent(&format!("{emoji} {body}"), "> ")
             }
             BlockKind::Divider => "---".into(),
-            BlockKind::Image { src, caption, width, height, link, .. } if self.opts.in_place && (link.is_some() || height.is_some() || b.align != Align::Center) => {
+            BlockKind::Image { src, caption, width, height, link, .. } if self.opts.in_place && (link.is_some() || height.is_some() || b.align == Align::Right) => {
                 let attr = html_attr;
                 let alt = caption.as_deref().filter(|c| !c.is_empty()).map(|c| format!(" alt=\"{}\"", attr(c))).unwrap_or_default();
                 let w = width.map(|w| format!(" width=\"{w}\"")).unwrap_or_default();
