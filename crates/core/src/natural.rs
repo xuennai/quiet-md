@@ -31,7 +31,10 @@ pub fn cmp(a: &str, b: &str) -> Ordering {
             (i, j) = (ei, ej);
             continue;
         }
-        let o = x[i].to_lowercase().cmp(y[j].to_lowercase());
+        // Full-width digits must also compare like ASCII digits against
+        // letters. Otherwise 2 < A < １ < 2 makes the order cyclic.
+        let key = |c: char| digit(c).map_or(c, |d| char::from(b'0' + d as u8)).to_lowercase();
+        let o = key(x[i]).cmp(key(y[j]));
         if o != Ordering::Equal { return o }
         i += 1;
         j += 1;
@@ -47,6 +50,19 @@ mod tests {
         let mut v: Vec<String> = names.iter().map(|s| s.to_string()).collect();
         v.sort_by(|a, b| cmp(a, b));
         v
+    }
+
+    #[test]
+    fn mixed_width_digits_and_letters_have_a_total_order() {
+        assert_eq!(sorted(&["Ａ", "2", "A", "１", "1", "中"]), ["1", "１", "2", "A", "中", "Ａ"]);
+        let names = ["a2", "a２", "a", "aA", "a01", "a１", "a2a", "a０", "a!", "a中"];
+        for a in names {
+            for b in names {
+                for c in names {
+                    if cmp(a, b).is_le() && cmp(b, c).is_le() { assert!(cmp(a, c).is_le(), "{a:?} {b:?} {c:?}"); }
+                }
+            }
+        }
     }
 
     #[test]
