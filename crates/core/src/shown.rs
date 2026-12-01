@@ -77,29 +77,19 @@ pub fn skips_dir(name: &str, parent: &str, beside: &[String]) -> bool {
 
 // ---------------------------------------------------------------- .gitignore
 
-/// One `.gitignore` (or `.git/info/exclude`) and the folder it is in. Supported:
-/// `#` comments, `!` to take a path back, a trailing `/` for folders only, a
-/// pattern with a `/` in it relative to its folder (else matching a name at any
-/// depth), `*`, `?`, `[a-z]` / `[!a-z]`, `**` across folders and `\` escapes.
-/// Not supported: the user's global excludes file (`core.excludesFile`).
-pub struct Ignore { base: String, rules: Vec<Rule> }
-struct Rule { pat: Vec<char>, neg: bool, dir_only: bool, anchored: bool }
+/// One `.gitignore` or `.git/info/exclude` and the folder it applies to.
+pub struct Ignore { base: String, rules: ignore::gitignore::Gitignore }
 
 impl Ignore {
     /// The rules in `text`, for paths under `base` (relative to the library, "" its top).
     pub fn parse(base: &str, text: &str) -> Self {
-        let rules = text.lines().filter_map(|l| {
-            let mut l = l.trim_end_matches('\r');
-            // Trailing spaces go unless escaped.
-            while l.ends_with(' ') && !l.ends_with("\\ ") { l = &l[..l.len() - 1]; }
-            if l.is_empty() || l.starts_with('#') { return None }
-            let (neg, l) = match l.strip_prefix('!') { Some(r) => (true, r), None => (false, l.strip_prefix('\\').filter(|r| r.starts_with(['#', '!'])).unwrap_or(l)) };
-            let (dir_only, l) = match l.strip_suffix('/') { Some(r) => (true, r), None => (false, l) };
-            let anchored = l.contains('/');
-            let l = l.strip_prefix('/').unwrap_or(l);
-            (!l.is_empty()).then(|| Rule { pat: l.chars().collect(), neg, dir_only, anchored })
-        }).collect();
-        Ignore { base: base.to_string(), rules }
+        let mut builder = ignore::gitignore::GitignoreBuilder::new("");
+        for line in text.lines() {
+            // A malformed rule does not discard later lines.
+            let _ = builder.add_line(None, line);
+        }
+        let rules = builder.build().unwrap_or_else(|_| ignore::gitignore::Gitignore::empty());
+        Self { base: base.to_string(), rules }
     }
 
     /// The `.git/info/exclude` and `.gitignore` of folder `rel` (at `dir`), outermost first.
@@ -115,9 +105,11 @@ impl Ignore {
     /// `Some(false)` taken back with `!`, `None` nothing.
     fn says(&self, rel: &str, dir: bool) -> Option<bool> {
         let path = if self.base.is_empty() { rel } else { rel.strip_prefix(self.base.as_str())?.strip_prefix('/')? };
-        let path: Vec<char> = path.chars().collect();
-        let name_at = path.iter().rposition(|c| *c == '/').map_or(0, |i| i + 1);
-        self.rules.iter().rev().find(|r| (dir || !r.dir_only) && glob(&r.pat, if r.anchored { &path } else { &path[name_at..] })).map(|r| !r.neg)
+        match self.rules.matched(path, dir) {
+            ignore::Match::Ignore(_) => Some(true),
+            ignore::Match::Whitelist(_) => Some(false),
+            ignore::Match::None => None,
+        }
     }
 }
 
@@ -125,44 +117,6 @@ impl Ignore {
 /// outermost first): a deeper file has the last word, as in git.
 pub fn ignored(stack: &[Ignore], rel: &str, dir: bool) -> bool {
     stack.iter().rev().find_map(|i| i.says(rel, dir)).unwrap_or(false)
-}
-
-/// gitignore's wildcards: `*` and `?` within a name, `**` across folders.
-fn glob(p: &[char], s: &[char]) -> bool {
-    match p.first() {
-        None => s.is_empty(),
-        Some('*') if p.get(1) == Some(&'*') => {
-            let rest = &p[2..];
-            // `**/` is also no folder at all.
-            if let Some(after) = rest.strip_prefix(&['/']) && glob(after, s) { return true }
-            (0..=s.len()).any(|i| glob(rest, &s[i..]))
-        }
-        Some('*') => {
-            for i in 0..=s.len() {
-                if glob(&p[1..], &s[i..]) { return true }
-                if s.get(i) == Some(&'/') { break }
-            }
-            false
-        }
-        Some('?') => s.first().is_some_and(|c| *c != '/') && glob(&p[1..], &s[1..]),
-        Some('[') => {
-            let Some(&c) = s.first().filter(|c| **c != '/') else { return false };
-            let neg = matches!(p.get(1), Some('!' | '^'));
-            let mut i = if neg { 2 } else { 1 };
-            let mut hit = false;
-            let mut first = true;
-            while i < p.len() && (first || p[i] != ']') {
-                first = false;
-                if p.get(i + 1) == Some(&'-') && p.get(i + 2).is_some_and(|e| *e != ']') { hit |= p[i] <= c && c <= p[i + 2]; i += 3; }
-                else { hit |= p[i] == c; i += 1; }
-            }
-            // No `]`: a plain `[`.
-            if i >= p.len() { return c == '[' && glob(&p[1..], &s[1..]) }
-            hit != neg && glob(&p[i + 1..], &s[1..])
-        }
-        Some('\\') if p.len() > 1 => s.first() == Some(&p[1]) && glob(&p[2..], &s[1..]),
-        Some(c) => s.first() == Some(c) && glob(&p[1..], &s[1..]),
-    }
 }
 
 // ---------------------------------------------------------------- files by their contents
