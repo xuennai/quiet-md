@@ -1,80 +1,27 @@
-//! Reading GitHub's tarball (`git archive`, gzipped) without a tar crate:
-//! gzip's header is skipped by hand and the deflate stream inflated with
-//! `miniz_oxide`; tar is 512-byte headers each followed by the file, with
-//! long names in the ustar `prefix` field or a pax `path` record.
+//! Reading regular files from GitHub's gzipped git archive.
 
-/// The gzip stream's contents (RFC 1952: a header, raw deflate, a trailer).
-pub fn gunzip(gz: &[u8]) -> Result<Vec<u8>, String> {
-    if gz.len() < 18 || gz[0] != 0x1f || gz[1] != 0x8b || gz[2] != 8 { return Err("not gzip".into()) }
-    let flags = gz[3];
-    let mut at = 10;
-    if flags & 4 != 0 {
-        let n = *gz.get(at).ok_or("short gzip")? as usize | (*gz.get(at + 1).ok_or("short gzip")? as usize) << 8;
-        at += 2 + n;
-    }
-    // Name, then comment: each ends at a zero byte.
-    for bit in [8, 16] {
-        if flags & bit != 0 { at += gz.get(at..).and_then(|r| r.iter().position(|&b| b == 0)).ok_or("short gzip")? + 1 }
-    }
-    if flags & 2 != 0 { at += 2 }
-    miniz_oxide::inflate::decompress_to_vec(gz.get(at..).ok_or("short gzip")?).map_err(|e| format!("inflate: {e:?}"))
-}
+use std::io::{self, Read};
 
-/// The regular files in a tar archive, with the archive's top folder
-/// (`<owner>-<repo>-<sha>/`) taken off their paths.
-pub fn files(tar: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+/// Read archive entries into memory without extracting to the file system.
+/// The sync engine applies its own path and library rules before writing.
+pub fn files(gz: &[u8]) -> io::Result<Vec<(String, Vec<u8>)>> {
+    let mut archive = tar::Archive::new(flate2::read::MultiGzDecoder::new(gz));
     let mut out = vec![];
-    let mut at = 0;
-    // A pax `path` (or a GNU long name) for the entry that follows.
-    let mut long: Option<String> = None;
-    while at + 512 <= tar.len() {
-        let h = &tar[at..at + 512];
-        if h.iter().all(|&b| b == 0) { break }
-        let size = octal(&h[124..136]).ok_or("bad tar size")? as usize;
-        let data = tar.get(at + 512..at + 512 + size).ok_or("short tar")?;
-        at += 512 + size.div_ceil(512) * 512;
-        match h[156] {
-            b'x' => { if let Some(p) = pax_path(data) { long = Some(p) } }
-            b'L' => long = Some(text(data)),
-            // A global pax header (git puts the commit id there).
-            b'g' => {}
-            b'0' | 0 => {
-                let path = long.take().unwrap_or_else(|| {
-                    let (name, prefix) = (text(&h[0..100]), text(&h[345..500]));
-                    if &h[257..262] == b"ustar" && !prefix.is_empty() { format!("{prefix}/{name}") } else { name }
-                });
-                // Off with the top folder; nothing is outside it.
-                if let Some((_, rest)) = path.split_once('/') && !rest.is_empty() { out.push((rest.to_string(), data.to_vec())) }
-            }
-            // Folders, links, anything else: not a file to sync.
-            _ => long = None,
-        }
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        if !entry.header().entry_type().is_file() { continue; }
+        let name = entry.path_bytes();
+        let path = String::from_utf8_lossy(&name);
+        let Some((_, relative)) = path.split_once('/').filter(|(_, rest)| !rest.is_empty()) else { continue };
+        let relative = relative.to_string();
+        let mut data = vec![];
+        entry.read_to_end(&mut data)?;
+        out.push((relative, data));
     }
+    // Tar stops at its end marker. Read through gzip's trailer to check its
+    // CRC and report a damaged download before handing any entries to sync.
+    io::copy(&mut archive.into_inner(), &mut io::sink())?;
     Ok(out)
-}
-
-/// A zero- or space-ended octal field.
-fn octal(field: &[u8]) -> Option<u64> {
-    let s = std::str::from_utf8(field).ok()?.trim_matches(|c: char| c == '\0' || c == ' ');
-    if s.is_empty() { Some(0) } else { u64::from_str_radix(s, 8).ok() }
-}
-
-/// A zero-ended name field.
-fn text(b: &[u8]) -> String {
-    String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned()
-}
-
-/// The `path` record of a pax header: lines of `<length> <key>=<value>\n`.
-fn pax_path(data: &[u8]) -> Option<String> {
-    let mut at = 0;
-    while at < data.len() {
-        let sp = at + data[at..].iter().position(|&b| b == b' ')?;
-        let len: usize = std::str::from_utf8(&data[at..sp]).ok()?.parse().ok()?;
-        let rec = data.get(sp + 1..at + len)?.strip_suffix(b"\n")?;
-        if let Some(v) = rec.strip_prefix(b"path=") { return String::from_utf8(v.to_vec()).ok() }
-        at += len;
-    }
-    None
 }
 
 /// A tar archive of `files` under `top/`, long names through pax, the way
@@ -129,10 +76,19 @@ pub fn build(top: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
 
 #[cfg(test)]
 pub fn gzip(data: &[u8]) -> Vec<u8> {
-    // A name field, so the header's optional parts are read past too.
-    let mut out = vec![0x1f, 0x8b, 8, 8, 0, 0, 0, 0, 0, 3];
-    out.extend_from_slice(b"repo.tar\0");
-    out.extend(miniz_oxide::deflate::compress_to_vec(data, 6));
-    out.extend_from_slice(&[0; 8]);
-    out
+    use std::io::Write;
+    let mut writer = flate2::GzBuilder::new().filename("repo.tar").write(Vec::new(), flate2::Compression::default());
+    writer.write_all(data).unwrap();
+    writer.finish().unwrap()
+}
+
+#[cfg(test)]
+#[test]
+fn damaged_gzip_is_refused() {
+    let bytes = gzip(&build("repo", &[("note.md", b"content")]));
+    assert_eq!(files(&bytes).unwrap(), [("note.md".into(), b"content".to_vec())]);
+    let mut broken = bytes;
+    let crc = broken.len() - 8;
+    broken[crc] ^= 1;
+    assert!(files(&broken).is_err());
 }
