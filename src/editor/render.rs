@@ -743,7 +743,7 @@ impl R<'_> {
             el.placeholder_color = Some(Theme::text_placeholder());
             el.placeholder_dx = 2.;
         }
-        let BlockKind::Heading { .. } = b.kind else {
+        let BlockKind::Heading { level, .. } = b.kind else {
             return div().child(el).child(self.children_of(b, env, cx)).into_any_element();
         };
         // `.heading-order`: a flex row of number + text, on one baseline.
@@ -770,7 +770,14 @@ impl R<'_> {
                 .into_any_element(),
             None => el.into_any_element(),
         };
-        div().child(line).child(self.children_of(b, env, cx)).into_any_element()
+        div().child(Self::heading_line(level, line)).child(self.children_of(b, env, cx)).into_any_element()
+    }
+
+    fn heading_line(level: u8, line: AnyElement) -> AnyElement {
+        match theme::style().heading_rule(level) {
+            Some((w, pb, color)) => div().pb(px(pb)).border_b(px(w)).border_color(color).child(line).into_any_element(),
+            None => line,
+        }
     }
 
     fn children_of(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> Div {
@@ -1466,19 +1473,22 @@ impl Editor {
                 let tf = theme::title_font();
                 if tf != theme::body_font() { spec.font = Some(tf); }
                 cover = self.cover_el(window, cx);
+                let title_row = div()
+                    .flex()
+                    .items_start()
+                    .children(self.doc_icon_el(cx))
+                    .child(div().flex_1().min_w_0().child(r.text_el(TITLE, &self.core.doc.title, spec, Align::Left, Some(crate::settings::text("请输入标题").into()))));
+                let title_row = match theme::style().title_rule() {
+                    Some((w, pb, color)) => title_row.pb(px(pb)).border_b(px(w)).border_color(color),
+                    None => title_row,
+                };
                 div()
                     .relative()
                     .group("doc-header")
                     .pt(px(if crate::settings::feishu() { 48. } else { 52. }))
                     .pb(px(if crate::settings::feishu() { 22. } else { 24. }))
                     .children(self.header_entries(cx))
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .children(self.doc_icon_el(cx))
-                            .child(div().flex_1().min_w_0().child(r.text_el(TITLE, &self.core.doc.title, spec, Align::Left, Some(crate::settings::text("请输入标题").into())))),
-                    )
+                    .child(title_row)
                     .into_any_element()
             }
             Item::Block { path, gap } => {
@@ -2507,7 +2517,7 @@ fn text_block_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> An
             el.placeholder_color = Some(Theme::text_placeholder());
             el.placeholder_dx = 2.;
         }
-        let BlockKind::Heading { .. } = b.kind else {
+        let BlockKind::Heading { level, .. } = b.kind else {
             return div().child(el).child(self.children_of(b, env, cx)).into_any_element();
         };
         // `.heading-order`: a flex row of number + text, on one baseline.
@@ -2534,7 +2544,7 @@ fn text_block_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> An
                 .into_any_element(),
             None => el.into_any_element(),
         };
-        div().child(line).child(self.children_of(b, env, cx)).into_any_element()
+        div().child(Self::heading_line(level, line)).child(self.children_of(b, env, cx)).into_any_element()
     }
 }
 

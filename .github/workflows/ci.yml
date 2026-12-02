@@ -139,7 +139,7 @@ jobs:
       platform: windows-x64
       checks: true
       package: true
-      profile: ${{ github.event_name == 'pull_request' && 'release' || 'dist' }}
+      profile: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && 'release' || 'dist' }}
 
   linux-build:
     name: Linux x64 checks

@@ -220,6 +220,10 @@ pub struct Style {
     values: HashMap<&'static str, Val>,
     /// Named colours: `color.red`, `background.light-red`, `callout.red`, `highlight.red`, `border.red`.
     palette: HashMap<String, Hsla>,
+    /// Optional bottom divider on `.title` (`[0]`) and `h1`..`h6` (`[1..=6]`): `(width, padding_bottom, color)`.
+    heading_rules: [Option<(f32, f32, Option<Hsla>)>; 7],
+    /// Optional alternating body-row fill (`tr:nth-child(2n)`).
+    table_stripe: Option<Hsla>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -298,6 +302,20 @@ impl Style {
     }
     /// The named colour this style draws: its own, else its base's.
     pub fn named(&self, kind: &str, name: &str) -> Option<Hsla> { self.palette(kind, name).or_else(|| base_named(kind, name, self.feishu)) }
+    fn rule_at(&self, i: usize) -> Option<(f32, f32, Hsla)> {
+        let (w, pb, c) = self.heading_rules.get(i).copied().flatten()?;
+        (w > 0.).then(|| (w, pb, c.map(crate::theme::adapt).unwrap_or_else(|| self.token("line_divider"))))
+    }
+    /// Optional page-title bottom divider `(width, padding_bottom, color)` for `.title`.
+    pub fn title_rule(&self) -> Option<(f32, f32, Hsla)> { self.rule_at(0) }
+    /// Optional heading bottom divider `(width, padding_bottom, color)` for `h1`..`h6`.
+    pub fn heading_rule(&self, level: u8) -> Option<(f32, f32, Hsla)> {
+        if (1..=6).contains(&level) { self.rule_at(level as usize) } else { None }
+    }
+    /// Optional alternating table body-row fill (`tr:nth-child(2n)`).
+    pub fn table_stripe(&self) -> Option<Hsla> {
+        self.table_stripe.map(crate::theme::adapt)
+    }
 }
 
 pub struct Theme {
@@ -654,11 +672,42 @@ fn parse_with_fonts<'a>(css: &str, fonts: &mut dyn FnMut() -> &'a [String]) -> R
     // Declarations in order (later wins); lengths are resolved against the
     // element's font size once all sizes are known.
     let mut raw: Vec<(&'static Prop, String)> = vec![];
+    let mut h_border_w: [Option<String>; 7] = Default::default();
+    let mut h_border_c: [Option<String>; 7] = Default::default();
+    let mut h_pb: [Option<String>; 7] = Default::default();
+    let rule_idx = |sel: &str| match sel {
+        ".title" => Some(0),
+        "h1" => Some(1),
+        "h2" => Some(2),
+        "h3" => Some(3),
+        "h4" => Some(4),
+        "h5" => Some(5),
+        "h6" => Some(6),
+        _ => None,
+    };
     for r in &rules {
         for sel in &r.sels {
             if sel == ":root" { continue }
             for (n, v) in &r.decls {
                 let v = subst(v, &vars, 0);
+                if matches!(sel.as_str(), "tr:nth-child(2n)" | "tr:nth-child(even)") && matches!(n.as_str(), "background" | "background-color") {
+                    match parse_color(&v) { Some(c) => st.table_stripe = Some(c), None => warn.push(format!("{sel} {{ {n}: {v} }}")) }
+                    continue;
+                }
+                if let Some(hi) = rule_idx(sel) {
+                    match n.as_str() {
+                        "border-bottom" => {
+                            let (w, _, c) = border(&v);
+                            if let Some(w) = w { h_border_w[hi] = Some(w); }
+                            if let Some(c) = c { h_border_c[hi] = Some(c); }
+                            continue;
+                        }
+                        "border-bottom-width" => { h_border_w[hi] = Some(v); continue; }
+                        "border-bottom-color" => { h_border_c[hi] = Some(v); continue; }
+                        "padding-bottom" => { h_pb[hi] = Some(v); continue; }
+                        _ => {}
+                    }
+                }
                 let mut set = |prop: &str, val: String| {
                     let targets: Vec<&str> = if sel == "li::marker" { vec!["ul li::marker", "ol li::marker"] } else { vec![sel.as_str()] };
                     let mut hit = false;
@@ -734,6 +783,15 @@ fn parse_with_fonts<'a>(css: &str, fonts: &mut dyn FnMut() -> &'a [String]) -> R
             st.tokens[TOKENS.iter().position(|x| *x == t).unwrap()] = Some(c);
         }
         st.values.insert(p.key.as_str(), val);
+    }
+    for hi in 0..7 {
+        let em = if hi == 0 { size_of("title") } else { size_of(&format!("h{hi}")) };
+        let w = h_border_w[hi].as_deref().and_then(|v| parse_len(v, em, None)).unwrap_or(0.);
+        let pb = h_pb[hi].as_deref().and_then(|v| parse_len(v, em, None)).unwrap_or(0.);
+        if w > 0. {
+            let c = h_border_c[hi].as_deref().and_then(parse_color);
+            st.heading_rules[hi] = Some((w, pb, c));
+        }
     }
     warn.sort();
     warn.dedup();
@@ -1164,5 +1222,10 @@ mod tests {
         let (b, m, _) = parse(&renamed, &[]).unwrap();
         assert_eq!(m.name.as_deref(), Some("X"));
         assert_eq!(a.num("h1.size"), b.num("h1.size"));
+        let (gh, _, warn) = parse(BUNDLED[4].1, &[]).unwrap();
+        assert!(warn.is_empty(), "{warn:?}");
+        assert!(gh.title_rule().is_some());
+        assert!(gh.heading_rule(1).is_some() && gh.heading_rule(2).is_some() && gh.heading_rule(3).is_none());
+        assert!(gh.table_stripe().is_some());
     }
 }

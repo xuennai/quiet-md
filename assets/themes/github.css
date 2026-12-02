@@ -163,6 +163,8 @@ p {
   line-height: 40px;
   font-weight: 600;
   color: var(--gh-text);
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--gh-border);
 }
 
 h1 {
@@ -172,7 +174,9 @@ h1 {
   font-weight: 600;
   color: inherit;
   margin-top: 24px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--gh-border);
 }
 
 h2 {
@@ -182,7 +186,9 @@ h2 {
   font-weight: 600;
   color: inherit;
   margin-top: 24px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--gh-border);
 }
 
 h3 {
@@ -336,7 +342,7 @@ ol li::marker {
 
 hr {
   border-top-style: solid;
-  border-top-width: 3px;
+  border-top-width: 4px;
   border-top-color: var(--gh-border);
 }
 
@@ -348,6 +354,10 @@ table {
 }
 
 th {
+  background-color: #ffffff;
+}
+
+tr:nth-child(2n) {
   background-color: var(--gh-surface);
 }
 

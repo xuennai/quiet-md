@@ -543,10 +543,15 @@ impl R<'_> {
             let w: f32 = widths[c..(c + cs).min(n)].iter().sum();
             let header = r < t.header_rows || (t.header_col && c == 0);
             let selected = range.is_some_and(|g| g.contains(r, c));
+            let stripe = !header && r >= t.header_rows && !(r - t.header_rows).is_multiple_of(2);
             let bg = if selected && danger {
                 Some(Theme::danger_cell())
             } else {
-                cell.bg.as_ref().and_then(|x| theme::block_bg(&x.0)).or(header.then(Theme::table_header))
+                cell.bg
+                    .as_ref()
+                    .and_then(|x| theme::block_bg(&x.0))
+                    .or_else(|| header.then(Theme::table_header))
+                    .or_else(|| if stripe { theme::style().table_stripe() } else { None })
             };
             let table_r = theme::style().num("table.radius");
             let el = div()
