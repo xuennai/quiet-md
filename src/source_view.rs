@@ -8,7 +8,7 @@
 use crate::app::Workspace;
 use crate::design::{Button, ButtonSize};
 use crate::editor::core::{Pos, Selection};
-use crate::editor::{Editor, EditorEvent};
+use crate::editor::view::{Editor, EditorEvent};
 use crate::model::{Block, BlockKind, Document, RichText};
 use crate::theme::Theme;
 use crate::ui::ToastKind;
@@ -181,7 +181,7 @@ impl Workspace {
         let wrap = sv.wrap;
         sv.editor.update(cx, |e, cx| {
             if let Some(b) = e.core.doc.blocks.first_mut()
-                && let BlockKind::Code { wrap: w, .. } = &mut b.kind
+                && let BlockKind::Code { wrap: ref mut w, .. } = b.kind
             {
                 *w = wrap;
             }
@@ -258,7 +258,8 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{extract_source, normalize_source};
+    use crate::model::{Block, BlockKind, Document, RichText};
 
     #[test]
     fn normalize_source_strips_bom_and_crlf() {
