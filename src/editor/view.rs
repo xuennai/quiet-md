@@ -343,6 +343,8 @@ pub struct Editor {
     pub read_only: bool,
     /// Markdown 源码视图 (`source_view.rs`): single monospace code block, no page chrome.
     pub source_mode: bool,
+    /// Continuous zoom scale (`0.5..=3.0`) in Markdown 源码视图.
+    pub source_zoom: f32,
     /// A Markdown file: only what Markdown can hold is offered (no colors,
     /// alignment, callouts, columns, add-on blocks, icon or cover).
     pub markdown: bool,
@@ -579,6 +581,7 @@ impl Editor {
             created: modified,
             read_only: false,
             source_mode: false,
+            source_zoom: 1.,
             markdown: false,
             board_file: false,
             ro_doc: None,
@@ -3097,6 +3100,63 @@ impl Editor {
         }
         window.focus(&self.focus, cx);
         self.changed(window, cx);
+    }
+
+    /// Scroll the caret's line to `y` px below the viewport top on the next frame.
+    pub fn reveal_caret_at(&mut self, y: f32) {
+        self.reveal = Some((super::render::Reveal::At(y), 0));
+    }
+
+    /// Smoothly scale the source editor font & line height (50%–300%) while anchoring the current line.
+    pub fn set_source_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        let next = zoom.clamp(0.5, 3.0);
+        let prev = self.source_zoom;
+        if (next - prev).abs() > 0.0005 {
+            self.hold_position(next / prev);
+            self.source_zoom = next;
+            self.items_key = None;
+        }
+        self.show_zoom_badge((next * 100.).round() as u32, cx);
+    }
+
+    /// Top-level block index and optional caret snippet for Preview → Source position sync:
+    /// prefers the caret's block when it is visible in the viewport, otherwise the top scrolled row.
+    pub fn anchor_block_index(&self) -> (Option<usize>, String) {
+        let view = self.list.viewport_bounds();
+        let head = self.core.sel.head;
+        let visible_caret = head.block != TITLE
+            && self
+                .block_bounds
+                .borrow()
+                .get(&head.block)
+                .is_some_and(|b| b.bottom() > view.top() && b.top() < view.bottom());
+        if visible_caret {
+            let top_ix = core::find_path(&self.core.doc.blocks, head.block).and_then(|p| match p.first() {
+                Some(core::Seg::Child(i)) => Some(*i),
+                _ => None,
+            });
+            let snippet = self
+                .core
+                .text_of(head.block)
+                .map(|rt| {
+                    let s = rt.text.trim();
+                    let mut end = s.len().min(32);
+                    while end > 0 && !s.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    s[..end].to_string()
+                })
+                .unwrap_or_default();
+            return (top_ix, snippet);
+        }
+        let ix = self.list.logical_scroll_top().item_ix;
+        let top_ix = match self.items.get(ix) {
+            Some(super::render::Item::Block { path, .. }) => path.first().copied(),
+            Some(super::render::Item::ImageRow { parent, range, .. }) => parent.first().copied().or(Some(range.start)),
+            Some(super::render::Item::Below) => self.core.doc.blocks.len().checked_sub(1),
+            _ => None,
+        };
+        (top_ix, String::new())
     }
 
     pub fn scroll_to_block(&mut self, id: BlockId, cx: &mut Context<Self>) {

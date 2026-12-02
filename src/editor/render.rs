@@ -923,7 +923,10 @@ impl R<'_> {
 
     fn source_code_block(&self, b: &Block, lang: &str, wrap: bool) -> AnyElement {
         let st = theme::style();
-        let (code_size, code_line) = (theme::doc_len(st.num("pre.size")), theme::doc_len(st.num("pre.line")));
+        let zoom = self.ed.source_zoom;
+        let code_size = (theme::doc_len(st.num("pre.size")) * zoom).clamp(7., 64.);
+        let code_line = (theme::doc_len(st.num("pre.line")) * zoom).clamp(11., 96.);
+        let gutter_font = (12. * zoom).clamp(8., 28.);
         let spec = TextSpec {
             size: code_size,
             line_height: code_line,
@@ -946,7 +949,7 @@ impl R<'_> {
         };
         let (el, rows_per_line) = self.code_text(b, lang, spec);
         let digits = rows_per_line.len().max(1).to_string().len();
-        let gutter_w = (digits as f32 * 8. + 18.).max(40.);
+        let gutter_w = (digits as f32 * (gutter_font * 0.66) + 18.).max(40.);
         div()
             .relative()
             .flex()
@@ -964,7 +967,7 @@ impl R<'_> {
                     .flex_col()
                     .items_end()
                     .font_family(theme::MONO_FONT)
-                    .text_size(px(12.))
+                    .text_size(px(gutter_font))
                     .line_height(px(code_line))
                     .text_color(Theme::code_line_number())
                     .children(
@@ -1372,7 +1375,7 @@ impl Editor {
         let mut items = vec![Item::Header];
         let mut h = FxHasher::default();
         // Every row re-measures when the text column changes width.
-        let seed = (self.layout.ml.to_bits(), self.layout.mr.to_bits(), self.column_max().map(f32::to_bits), self.img.generation, crate::themes::generation(), &self.sub_pages, self.links.generation, crate::mermaid::generation());
+        let seed = (self.layout.ml.to_bits(), self.layout.mr.to_bits(), self.column_max().map(f32::to_bits), self.img.generation, crate::themes::generation(), &self.sub_pages, self.links.generation, crate::mermaid::generation(), self.source_zoom.to_bits());
         seed.hash(&mut h);
         let seed = h.finish();
         self.core.doc.title.text.len().hash(&mut h);
@@ -1689,8 +1692,12 @@ impl Editor {
     /// ⌘-wheel (Ctrl off the Mac) or a pinch over the note, as `amount` steps of 放大 (up) or
     /// 缩小: whole steps go to the window's ZoomInText / ZoomOutText, as ⌘+ and ⌘− do; a part
     /// waits for the rest of the gesture, and turning back starts afresh (group report).
-    pub(super) fn zoom_gesture(&mut self, amount: f32, window: &mut Window, cx: &mut App) {
+    pub(super) fn zoom_gesture(&mut self, amount: f32, window: &mut Window, cx: &mut Context<Self>) {
         if amount == 0. { return }
+        if self.source_mode {
+            self.set_source_zoom(self.source_zoom * 1.08_f32.powf(amount), cx);
+            return;
+        }
         if amount.signum() != self.zoom_acc.signum() { self.zoom_acc = 0. }
         self.zoom_acc += amount;
         while self.zoom_acc.abs() >= 1. {
