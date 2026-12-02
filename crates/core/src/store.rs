@@ -2294,7 +2294,7 @@ impl Store {
             library_dir: Some(&self.top_dir), base: base.as_deref(), name: name.as_deref(), copied: copied.get(id), original: disk,
             wiki: wiki.as_ref().map(|(d, v)| (d.as_path(), Some(v.as_path()))), dir, mentions, attach: attach.as_ref(), ..Default::default()
         });
-        let bom = if disk.is_some_and(|d| d.starts_with('\u{feff}')) { "\u{feff}" } else { "" };
+        let bom = if disk.is_some_and(|d| d.starts_with('\u{feff}')) && !out.text.starts_with('\u{feff}') { "\u{feff}" } else { "" };
         (format!("{bom}{}", out.text), out.files)
     }
 
