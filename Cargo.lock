@@ -1534,6 +1534,7 @@ version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64",
+ "crc32fast",
  "dirs 7.0.0",
  "flate2",
  "html5ever",

@@ -92,15 +92,6 @@ pub fn png_chunks(png: &[u8]) -> Result<Vec<([u8; 4], Vec<u8>)>, String> {
     Ok(out)
 }
 
-fn crc32(data: &[u8]) -> u32 {
-    let mut c = 0xffff_ffffu32;
-    for &b in data {
-        c ^= b as u32;
-        for _ in 0..8 { c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 }; }
-    }
-    !c
-}
-
 /// `png-chunks-encode`.
 pub fn encode_png_chunks(chunks: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
     let mut out = PNG_SIGNATURE.to_vec();
@@ -109,7 +100,7 @@ pub fn encode_png_chunks(chunks: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
         let start = out.len();
         out.extend(name);
         out.extend(data);
-        let crc = crc32(&out[start..]);
+        let crc = crc32fast::hash(&out[start..]);
         out.extend(crc.to_be_bytes());
     }
     out

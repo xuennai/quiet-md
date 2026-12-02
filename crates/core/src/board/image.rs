@@ -88,33 +88,15 @@ pub fn get_data_url(bytes: &[u8], mime_type: &str) -> String {
     format!("data:{mime_type};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
-/// `dataURLToFile`: (mime type, bytes); None if it isn't a base64 data URL.
+/// `dataURLToFile`: the MIME type and bytes of a base64 or percent-encoded data URL.
 pub fn data_url_to_bytes(url: &str) -> Option<(String, Vec<u8>)> {
     let (head, data) = url.split_once(',')?;
     let mime = head.strip_prefix("data:")?.split(';').next()?.to_string();
     if head.ends_with(";base64") {
         Some((mime, base64::engine::general_purpose::STANDARD.decode(data.trim()).ok()?))
     } else {
-        Some((mime, percent_decode(data)))
+        Some((mime, percent_encoding::percent_decode_str(data).collect()))
     }
-}
-
-fn percent_decode(s: &str) -> Vec<u8> {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len()
-            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok())
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    out
 }
 
 /// `getInitializedImageElements`.
