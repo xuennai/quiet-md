@@ -1030,10 +1030,12 @@ fn todo_prefix(s: &str) -> Option<(bool, &str)> {
 
 fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)>>) -> Vec<Block> {
     let mut out: Vec<Block> = vec![];
-    let needs_parser = off.file && lines.iter().any(|line| {
-        line.contains(['<', '[', '=']) || line.trim() == "---" || line.starts_with("    ") || line.starts_with('\t')
-            || !off.code_divider && fence(line).is_some()
-    });
+    let needs_parser = off.file
+        && lines.iter().any(|line| {
+            line.contains(['<', '[', '=']) || line.trim() == "---" || line.starts_with("    ") || line.starts_with('\t')
+        })
+        || !off.code_divider && lines.iter().any(|line| fence(line).is_some())
+        || lines.iter().any(|line| line.contains('|'));
     let mut parsed = if needs_parser { commonmark_spans(lines, off).into_iter().peekable() } else { Vec::new().into_iter().peekable() };
     let mut i = 0;
     // Ordered items continue the previous item's numbering.
@@ -1231,7 +1233,7 @@ fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)>
         match event {
             Event::Start(Tag::HtmlBlock) => {
                 let start = line_start(span.start);
-                if source[starts[start]..span.start].trim().is_empty() {
+                if off.file && source[starts[start]..span.start].trim().is_empty() {
                     fragments.push((start, line_start(span.end - 1) + 1, read_html(&source[span], off)));
                 }
                 for (event, _) in events.by_ref() {
@@ -1249,7 +1251,9 @@ fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)>
                         _ => {}
                     }
                 }
-                if source[starts[start]..span.start].trim().is_empty() {
+                if (off.file || matches!(kind, CodeBlockKind::Fenced(_)))
+                    && source[starts[start]..span.start].trim().is_empty()
+                {
                     let info = match kind {
                         CodeBlockKind::Indented => "",
                         CodeBlockKind::Fenced(ref info) => info.split_whitespace().next().unwrap_or(""),
@@ -1260,7 +1264,54 @@ fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)>
                     fragments.push((start, end, vec![block]));
                 }
             }
-            Event::Start(tag @ (Tag::Paragraph | Tag::Heading { .. })) => {
+            Event::Start(Tag::Table(alignments)) => {
+                let start = line_start(span.start);
+                let end = line_start(span.end - 1) + 1;
+                let aligns: Vec<Align> = alignments
+                    .iter()
+                    .map(|a| match a {
+                        pulldown_cmark::Alignment::Center => Align::Center,
+                        pulldown_cmark::Alignment::Right => Align::Right,
+                        pulldown_cmark::Alignment::Left | pulldown_cmark::Alignment::None => Align::Left,
+                    })
+                    .collect();
+                let ncols = aligns.len();
+                let mut rows: Vec<Vec<TableCell>> = vec![];
+                let mut row: Vec<TableCell> = vec![];
+                for (event, range) in events.by_ref() {
+                    match event {
+                        Event::End(TagEnd::Table) => break,
+                        Event::Start(Tag::TableHead | Tag::TableRow) => row.clear(),
+                        Event::End(TagEnd::TableHead | TagEnd::TableRow) if !row.is_empty() => {
+                            rows.push(std::mem::take(&mut row));
+                        }
+                        Event::Start(Tag::TableCell) => {
+                            let col = row.len();
+                            let raw = source[range].trim();
+                            let cell_text = if raw.contains("\\|") {
+                                std::borrow::Cow::Owned(raw.replace("\\|", "|"))
+                            } else {
+                                std::borrow::Cow::Borrowed(raw)
+                            };
+                            let mut b = Block::new(BlockKind::Text, md_inline(&cell_text));
+                            b.align = aligns.get(col).copied().unwrap_or(Align::Left);
+                            row.push(TableCell { blocks: vec![b], ..TableCell::empty() });
+                        }
+                        _ => {}
+                    }
+                }
+                if ncols > 0
+                    && !rows.is_empty()
+                    && source[starts[start]..span.start].trim().is_empty()
+                    && lines[start..end].iter().all(|l| l.contains('|'))
+                {
+                    let col_widths = pipe_table_widths(&rows, ncols);
+                    let mut t = Table { col_widths, header_rows: 1, header_col: false, caption: None, rows };
+                    t.repair();
+                    fragments.push((start, end, vec![Block::new(BlockKind::Table(t), RichText::default())]));
+                }
+            }
+            Event::Start(tag @ (Tag::Paragraph | Tag::Heading { .. })) if off.file => {
                 let start = line_start(span.start);
                 let end = line_start(span.end - 1) + 1;
                 let top = source[starts[start]..span.start].trim().is_empty();
@@ -1537,14 +1588,61 @@ pub(crate) fn char_ref(s: &str) -> Option<(char, usize)> {
 pub fn md_inline(s: &str) -> RichText {
     // The compatibility reader still handles full-width markup and literal
     // whitespace rules which differ from a CommonMark paragraph.
-    if s.contains(['【', '＊', '\n']) || s.contains("[^") || s.contains("&#")
-    {
+    if s.contains(['【', '＊', '\n']) {
         return legacy_md_inline(s);
     }
     if !s.contains(['*', '_', '`', '[', '\\', '&', '$', '~', '<']) && !s.contains("://") && !s.contains("www.") {
         return RichText::plain(s);
     }
     commonmark_inline(s).unwrap_or_else(|| legacy_md_inline(s))
+}
+
+fn bare_url_at(rest: &str, prev: Option<char>) -> Option<(&str, String)> {
+    let c = rest.chars().next()?;
+    if !matches!(c, 'h' | 'w') || prev.is_some_and(char::is_alphanumeric) {
+        return None;
+    }
+    let l = rest.get(..8).unwrap_or(rest).to_ascii_lowercase();
+    if !(l.starts_with("https://") || l.starts_with("http://") || l.starts_with("www.")) {
+        return None;
+    }
+    let end = rest.find(|c: char| c.is_whitespace() || "<>\"'`".contains(c) || !c.is_ascii()).unwrap_or(rest.len());
+    let url = rest[..end].trim_end_matches(|c: char| ".,;:!?)]}*_~".contains(c));
+    let host = url.split_once("://").map_or(url, |(_, host)| host);
+    if host.len() <= 3 || !host.contains('.') {
+        return None;
+    }
+    let href = if l.starts_with("www.") { format!("https://{url}") } else { url.to_string() };
+    Some((url, href))
+}
+
+fn push_text_with_bare_urls(out: &mut RichText, text: &str, marks: Marks) {
+    if marks.link.is_some() || !text.contains("://") && !text.contains("www.") {
+        out.push(text, marks);
+        return;
+    }
+    let mut prev = out.text.chars().next_back();
+    let mut start = 0;
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        if let Some((url, href)) = bare_url_at(rest, prev) {
+            if i > start {
+                out.push(&text[start..i], marks.clone());
+            }
+            out.push(url, Marks { link: Some(href), ..marks.clone() });
+            i += url.len();
+            start = i;
+            prev = url.chars().next_back();
+            continue;
+        }
+        let c = rest.chars().next().unwrap();
+        prev = Some(c);
+        i += c.len_utf8();
+    }
+    if start < text.len() {
+        out.push(&text[start..], marks);
+    }
 }
 
 fn commonmark_inline(s: &str) -> Option<RichText> {
@@ -1555,7 +1653,7 @@ fn commonmark_inline(s: &str) -> Option<RichText> {
     let tail = s.trim_end_matches([' ', '\t']);
     if leading >= tail.len() { return Some(RichText::plain(s)); }
     let source = format!("x {}", &tail[leading..]);
-    let options = Options::ENABLE_MATH | Options::ENABLE_WIKILINKS | Options::ENABLE_STRIKETHROUGH;
+    let options = Options::ENABLE_MATH | Options::ENABLE_WIKILINKS | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_OLD_FOOTNOTES;
     let mut events = Parser::new_ext(&source, options).into_offset_iter();
     if events.next()?.0 != Event::Start(Tag::Paragraph) { return None; }
     let compatibility_links = s.contains(['$', '~', '<']) || s.contains("[[") || s.contains("![")
@@ -1617,11 +1715,23 @@ fn commonmark_inline(s: &str) -> Option<RichText> {
                 // The prefix forces inline parsing and isn't part of the document.
                 let text = if range.start == 0 { text.strip_prefix("x ")? } else { &text };
                 // Keep the legacy behavior for math and Wiki delimiters the parser didn't recognize.
-                if raw.contains(['$', '~']) || raw.contains("[[")
-                    || marks.link.is_none() && (text.contains("://") || text.contains("www.")) {
+                if raw.contains(['$', '~']) || raw.contains("[[") {
                     return None;
                 }
-                out.push(text, marks);
+                push_text_with_bare_urls(&mut out, text, marks);
+            }
+            Event::FootnoteReference(id) => {
+                let def = leading == 0 && range.start == 2 && source[range.end..].starts_with(':');
+                let bang = source[2..range.start].ends_with('!');
+                let valid = footnote_ref(raw).is_some_and(|(parsed, len)| parsed == id.as_ref() && len == raw.len());
+                if !def && !bang && valid && !source[range.end..].starts_with('(') {
+                    out.push(crate::editor::core::EQUATION, Marks {
+                        inline: Some(crate::docxml::to_inline(InlineKind::Footnote(id.into_string()))),
+                        ..marks
+                    });
+                } else {
+                    out.push(raw, marks);
+                }
             }
             Event::InlineHtml(tag) if ["<br>", "<br/>", "<br />"].iter().any(|br| tag.eq_ignore_ascii_case(br)) => out.push("\n", marks),
             Event::InlineHtml(tag) if tag.as_ref() == "<u>" => {
@@ -1751,13 +1861,11 @@ fn legacy_md_inline(s: &str) -> RichText {
             continue;
         }
         if c == '[' && prev != Some('!') && let Some((inside, _)) = rest.strip_prefix("[[").and_then(|s| s.split_once("]]"))
-            && !inside.contains(['[', ']', '\n']) {
-            if let Some(label) = wiki_label(inside) {
-                flush(&mut plain, &mut out);
-                out.push(label, Marks { link: Some(format!("quiet-wiki:{inside}")), ..Default::default() });
-                i += inside.len() + 4;
-                continue;
-            }
+            && !inside.contains(['[', ']', '\n']) && let Some(label) = wiki_label(inside) {
+            flush(&mut plain, &mut out);
+            out.push(label, Marks { link: Some(format!("quiet-wiki:{inside}")), ..Default::default() });
+            i += inside.len() + 4;
+            continue;
         }
         // Links `[text](url)`.
         if c == '!' && rest.starts_with("![") && let Some((_, _, used)) = link_at(&rest[1..]) {
@@ -1783,20 +1891,11 @@ fn legacy_md_inline(s: &str) -> RichText {
             continue;
         }
         // Bare URLs (they get links when drawn).
-        if (c == 'h' || c == 'w') && !prev.is_some_and(|p| p.is_alphanumeric()) {
-            let l = rest.get(..8).unwrap_or(rest).to_ascii_lowercase();
-            if l.starts_with("https://") || l.starts_with("http://") || l.starts_with("www.") {
-                let end = rest.find(|c: char| c.is_whitespace() || "<>\"'`".contains(c) || !c.is_ascii()).unwrap_or(rest.len());
-                let url = rest[..end].trim_end_matches(|c: char| ".,;:!?)]}*_~".contains(c));
-                let host = url.splitn(2, "://").last().unwrap_or("");
-                if host.len() > 3 && host.contains('.') {
-                    flush(&mut plain, &mut out);
-                    let href = if l.starts_with("www.") { format!("https://{url}") } else { url.to_string() };
-                    out.push(url, Marks { link: Some(href), ..Marks::default() });
-                    i += url.len();
-                    continue;
-                }
-            }
+        if let Some((url, href)) = bare_url_at(rest, prev) {
+            flush(&mut plain, &mut out);
+            out.push(url, Marks { link: Some(href), ..Marks::default() });
+            i += url.len();
+            continue;
         }
         if let Some(body) = rest.strip_prefix("<u>") && let Some(end) = find_u_close(body).filter(|&e| e > 0) {
             flush(&mut plain, &mut out);
@@ -2185,6 +2284,32 @@ mod tests {
         assert_eq!(t.text, format!("use {} and the alias; tax($7$).", crate::editor::core::EQUATION));
         assert!(t.spans().any(|(_, m)| m.bold && m.inline.as_ref().and_then(|i| i.equation()) == Some("x / 2")));
         assert!(t.spans().any(|(r, m)| m.bold && m.link.as_deref() == Some("quiet-wiki:Page#Section|the alias") && &t.text[r] == "the alias"));
+    }
+
+    #[test]
+    fn commonmark_inline_handles_footnotes_entities_and_bare_urls() {
+        let t = super::commonmark_inline("See **https://example.com/a_b**[^note-1] and &#32;www.example.org.").unwrap();
+        assert_eq!(t.text, format!("See https://example.com/a_b{} and  www.example.org.", crate::editor::core::EQUATION));
+        assert!(t.spans().any(|(r, m)| m.bold && m.link.as_deref() == Some("https://example.com/a_b") && &t.text[r] == "https://example.com/a_b"));
+        assert!(t.spans().any(|(_, m)| m.inline.as_ref().and_then(|i| i.footnote()) == Some("note-1")));
+        assert!(t.spans().any(|(r, m)| m.link.as_deref() == Some("https://www.example.org") && &t.text[r] == "www.example.org"));
+        let def = super::commonmark_inline("[^note-1]: Body *em*").unwrap();
+        assert_eq!(def.text, "[^note-1]: Body em");
+        assert!(def.spans().all(|(_, m)| m.inline.is_none()));
+        assert!(def.spans().any(|(r, m)| m.italic && &def.text[r] == "em"));
+    }
+
+    #[test]
+    fn commonmark_table_spans_keep_alignment_and_escaped_pipes() {
+        let lines = ["| Name | Value |", "| :--- | ---: |", "| a\\|b | **10** |", "", "after"];
+        let spans = super::commonmark_spans(&lines, super::Off::default());
+        let [(start, end, blocks)] = spans.as_slice() else { panic!("wrong table spans: {spans:?}") };
+        assert_eq!((*start, *end), (0, 3));
+        let crate::model::BlockKind::Table(t) = &blocks[0].kind else { panic!("expected table") };
+        assert_eq!(t.rows.len(), 2);
+        assert_eq!(t.rows[1][0].blocks[0].text.text, "a|b");
+        assert_eq!(t.rows[1][1].blocks[0].align, crate::model::Align::Right);
+        assert!(t.rows[1][1].blocks[0].text.spans().any(|(r, m)| m.bold && &t.rows[1][1].blocks[0].text.text[r] == "10"));
     }
 
     #[test]
