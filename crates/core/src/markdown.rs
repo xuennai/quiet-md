@@ -115,7 +115,7 @@ fn own_name(stem: &str, image: bool) -> Option<String> {
 /// `Pasted image 20261202101500`, as Obsidian names a pasted picture, from when `src` was written.
 fn pasted_name(src: &Path) -> String {
     let secs = crate::vfs::metadata(src).ok().and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or_else(crate::time::now, |d| d.as_secs());
+        .and_then(|t| t.duration_since(web_time::UNIX_EPOCH).ok()).map_or_else(crate::time::now, |d| d.as_secs());
     let (y, mo, d, h, mi) = crate::time::civil(secs);
     let sec = (secs as i64 + crate::time::local_offset()).rem_euclid(60);
     format!("Pasted image {y:04}{mo:02}{d:02}{h:02}{mi:02}{sec:02}")
