@@ -118,6 +118,7 @@ fn caption_spec() -> TextSpec {
     spec.color = Theme::caption();
     spec.wrap = true;
     spec.doc_font = false;
+    spec.caption_math = true;
     spec
 }
 
@@ -137,6 +138,8 @@ fn caption_label(id: BlockId, text: &str) -> RichTextElement {
         marked: None,
         cache: Default::default(),
         show_caret: false,
+        block_caret: false,
+        line_select: false,
         highlight: None,
         found: vec![],
         eq_counter: 0,
@@ -377,7 +380,7 @@ mod tests {
     #[test]
     fn captions_cover_tables_and_their_cells() {
         let image = Block::new(
-            BlockKind::Image { src_kind: "src".into(), src: "a.png".into(), width: None, height: None, caption: Some("图注".into()), crop: None },
+            BlockKind::Image { src_kind: "src".into(), src: "a.png".into(), width: None, height: None, caption: Some("图注".into()), link: None, crop: None },
             RichText::default(),
         );
         let mut cell = TableCell::empty();

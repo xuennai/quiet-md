@@ -412,7 +412,8 @@ pub(crate) fn turns(o: image::metadata::Orientation) -> bool {
 /// `path`'s size as shown, its EXIF orientation applied (a header and the Exif segment read, not
 /// the pixels).
 pub(crate) fn shown_dims(path: &Path) -> Option<(u32, u32)> {
-    let (w, h) = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_dimensions().ok()?;
+    let f = fdl_core::vfs::File::open(path).ok()?;
+    let (w, h) = image::ImageReader::new(std::io::BufReader::new(f)).with_guessed_format().ok()?.into_dimensions().ok()?;
     let mut head = vec![];
     if let Ok(f) = fdl_core::vfs::File::open(path) { let _ = std::io::Read::read_to_end(&mut std::io::Read::take(f, 256 * 1024), &mut head); }
     Some(if turns(orientation_of(&head)) { (h, w) } else { (w, h) })

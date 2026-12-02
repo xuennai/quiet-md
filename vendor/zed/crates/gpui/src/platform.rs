@@ -1453,6 +1453,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
 
+    /// quiet.md: let the system input method compose (`true`) or keep it out of the way (`false`),
+    /// for a modal editor whose keys are commands outside its insert mode. Called every frame with
+    /// the same value; implementations act only on a change. A no-op where unsupported.
+    fn set_ime_active(&self, _active: bool) {}
+
     // Mobile platform methods.
 
     /// The regions of this window currently obscured or reserved by the

@@ -30,6 +30,7 @@ pub mod reminder;
 mod render;
 pub(crate) use render::equation_numbers;
 mod subpages;
+mod vim;
 pub mod table;
 pub use fdl_core::editor::table_ops;
 pub mod text;

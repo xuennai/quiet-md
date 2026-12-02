@@ -115,6 +115,7 @@ This approach copies the entire document at each history step. A historical benc
 | `time.rs` | Civil dates and system time zone conversion through Jiff, with a wall clock shared by native and web builds |
 | `editor/core.rs` | Editing engine |
 | `editor/table_ops.rs` | Table operations and cell selection (`CellSel`) |
+| `editor/vim.rs` | Vim 编辑模式's state machine: modes, motions, operators, text objects, counts, register, `.` repeat and Flash targets, editing only through `Core` |
 | `editor/fuzz_tests.rs` | Random edit fuzzer |
 
 Whiteboard and history modules in core:
@@ -180,6 +181,7 @@ Whiteboard and history modules in core:
 | `button.rs` / `countdown.rs` / `reminder.rs` / `subpages.rs` | Buttons, countdowns, date reminders and subpage lists |
 | `emoji.rs` / `emoji_picker.rs` | Emoji data and picker |
 | `catalogue.rs` / `find.rs` / `reading.rs` / `scrollbar.rs` / `caption.rs` | Contents, find/replace, reading mode and info line, scrollbar, code block names and image captions |
+| `vim.rs` | Vim 编辑模式 (off by default): keys into core's state machine, `j`/`k` by laid-out rows, Flash labels, the mode badge and which-key card |
 
 ## Interface languages
 

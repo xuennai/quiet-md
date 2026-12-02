@@ -361,6 +361,8 @@ pub struct Editor {
     /// 阅读位置: where to put the page once this document's rows are laid out
     /// (item index, offset in item). Applied by the next render, then dropped.
     pub restore_top: Option<(usize, f32)>,
+    /// Vim 编辑模式 (设置 › 通用): its mode, pending keys and register (src/editor/vim.rs).
+    pub(super) vim: fdl_core::editor::vim::VimState,
     _subs: Vec<Subscription>,
 }
 
@@ -585,6 +587,7 @@ impl Editor {
             table_file: false,
             btn,
             rm,
+            vim: Default::default(),
             _subs: subs,
         };
         e.cat_seen.1 = e.core.sel.head.block;
@@ -670,6 +673,7 @@ impl Editor {
         self.cat_generation = None;
         self.cat_width.0 = None;
         self.ro_doc = self.read_only.then(|| self.core.doc.clone());
+        self.vim = Default::default();
         self.follow_open_board(board_at, cx);
         self.refresh_find(false, cx);
         cx.notify();
@@ -1513,7 +1517,13 @@ impl Editor {
         }
     }
 
-    fn move_v(&mut self, down: bool, extend: bool) {
+    fn move_v(&mut self, down: bool, extend: bool) { self.move_v_in(down, extend, false) }
+
+    /// Vim's `j` / `k`: rows as ↑/↓ go, but a selection never turns into a block selection and
+    /// nothing is added below the last line.
+    pub(super) fn move_v_vim(&mut self, down: bool, extend: bool) { self.move_v_in(down, extend, true) }
+
+    fn move_v_in(&mut self, down: bool, extend: bool, vim: bool) {
         let h = self.core.sel.head;
         let us = self.core.units();
         let Some(i) = us.iter().position(|u| u.id == h.block) else { return };
@@ -1542,7 +1552,7 @@ impl Editor {
                 return;
             }
         }
-        if extend && h.block != TITLE {
+        if extend && h.block != TITLE && !vim {
             drop(cache);
             // Past a table cell's first / last line it selects that one cell (Feishu).
             if let Some(s) = self.core.cell_edge_sel(h.block, down) {
@@ -1577,6 +1587,7 @@ impl Editor {
                 Pos::new(u.id, o.min(self.core.len_of(u.id)))
             }
             Some(u) => Pos::new(u.id, 0),
+            None if vim => return,
             None if down && h.block != TITLE => {
                 drop(cache);
                 let id = self.core.trailing_line();
@@ -2057,6 +2068,10 @@ impl Editor {
             self.core.cell_sel = None;
         } else if self.core.in_block_mode() {
             self.core.clear_block_sel();
+        } else if self.vim_enabled() {
+            // Vim: Esc goes back to Normal, never into a block selection.
+            self.discard_marked();
+            self.vim.enter_normal(&mut self.core);
         } else {
             let h = self.core.sel.head.block;
             self.core.select_block(h);
@@ -2509,6 +2524,11 @@ impl Editor {
             .on_action(guard(cx, Self::on_doc_end))
             .on_action(guard(cx, Self::on_select_to_doc_start))
             .on_action(guard(cx, Self::on_select_to_doc_end))
+            .on_action(guard(cx, |e, _: &k::VimCtrlR, w, cx| e.vim_ctrl('r', w, cx)))
+            .on_action(guard(cx, |e, _: &k::VimCtrlD, w, cx| e.vim_ctrl('d', w, cx)))
+            .on_action(guard(cx, |e, _: &k::VimCtrlU, w, cx| e.vim_ctrl('u', w, cx)))
+            .on_action(guard(cx, |e, _: &k::VimCtrlO, w, cx| e.vim_ctrl('o', w, cx)))
+            .on_action(guard(cx, |e, _: &k::VimCtrlI, w, cx| e.vim_ctrl('i', w, cx)))
             .on_action(guard(cx, Self::on_backspace))
             .on_action(guard(cx, Self::on_delete))
             .on_action(guard(cx, Self::on_delete_word_back))
@@ -2869,6 +2889,7 @@ impl Editor {
             self.drag_at = None;
             self.drag_scrolled = None;
             self.drag_active = None;
+            self.vim_after_pointer();
             cx.notify();
         }
     }
@@ -3062,6 +3083,7 @@ impl Editor {
             return;
         }
         self.core.insert_text(&s);
+        self.vim.note_inserted_text(&s);
         if crate::settings::prefs().cjk_spacing { self.core.space_typed(s.len()); }
         if s == " " {
             let _ = self.core.markdown_block_shortcut() || self.core.markdown_divider() || self.core.autolink();

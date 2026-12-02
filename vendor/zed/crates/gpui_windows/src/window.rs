@@ -1045,6 +1045,28 @@ impl PlatformWindow for WindowsWindow {
         self.state.renderer.borrow().gpu_specs().log_err()
     }
 
+    fn set_ime_active(&self, active: bool) {
+        use windows::Win32::UI::Input::Ime::{CPS_CANCEL, HIMC, IACE_CHILDREN, IACE_DEFAULT, ImmAssociateContextEx, ImmGetContext, ImmNotifyIME, ImmReleaseContext, NI_COMPOSITIONSTR};
+        // quiet.md: windows whose input method is off. Off, the window has no input context, so keys
+        // reach it as WM_KEYDOWN instead of VK_PROCESSKEY; on again, it gets the default one back.
+        thread_local! { static OFF: std::cell::RefCell<std::collections::HashSet<isize>> = Default::default(); }
+        let hwnd = self.0.hwnd;
+        let changed = OFF.with(|off| { let mut off = off.borrow_mut(); if active { off.remove(&(hwnd.0 as isize)) } else { off.insert(hwnd.0 as isize) } });
+        if !changed { return }
+        unsafe {
+            if active {
+                let _ = ImmAssociateContextEx(hwnd, HIMC::default(), IACE_DEFAULT);
+            } else {
+                let himc = ImmGetContext(hwnd);
+                if !himc.is_invalid() {
+                    let _ = ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+                    let _ = ImmReleaseContext(hwnd, himc);
+                }
+                let _ = ImmAssociateContextEx(hwnd, HIMC::default(), IACE_CHILDREN);
+            }
+        }
+    }
+
     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
         let scale_factor = self.state.scale_factor.get();
         let caret_position = POINT {
