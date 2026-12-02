@@ -495,6 +495,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("切换为列表视图", "Chuyển sang chế độ xem danh sách"),
     ("当前列表暂无内容", "Danh sách hiện tại chưa có nội dung"),
     ("标题", "Tiêu đề"),
+    ("类型", "Loại"),
     ("空白文档", "Chưa đặt tên"),
     ("退出", "Thoát"),
     ("退出批量操作", "Thoát chế độ chọn hàng loạt"),
