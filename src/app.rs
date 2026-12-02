@@ -168,7 +168,7 @@ fn menu_bar(markdown: bool) -> Vec<Menu> {
         Menu {
             name: {
                 use crate::settings::Lang as L;
-                match crate::settings::lang() { L::Zh => "显示", L::ZhTw => "顯示", L::En => "View", L::Ja => "表示", L::Ko => "보기", L::Fr => "Présentation", L::Es => "Visualización", L::Ar => "عرض", L::Tr => "Görüntü" }.into()
+                match crate::settings::lang() { L::Zh => "显示", L::ZhTw => "顯示", L::En => "View", L::Ja => "表示", L::Ko => "보기", L::Fr => "Présentation", L::Es => "Visualización", L::Ar => "عرض", L::Tr => "Görüntü", L::Vi => "Xem" }.into()
             },
             items: vec![
                 MenuItem::action(tr("放大", "Zoom In"), crate::zoom::ZoomInText),

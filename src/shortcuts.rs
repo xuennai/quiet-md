@@ -183,8 +183,11 @@ mod tests {
         let mine = custom(&[("workspace::ToggleSidebar", "cmd-shift-s"), ("workspace::FocusSearch", "")]);
         let s = Shortcuts { custom: yield_to_custom(&base, mine.clone()), base: base.clone() };
         assert_eq!(s.custom, mine);
-        assert_eq!(default_key(&s, "workspace::ToggleSidebar"), "alt-cmd-b");
-        assert_eq!(default_key(&s, "nav_history::GoBack"), "cmd-[");
+        // default_key renders in the host's notation (gpui unparse for
+        // HOST_OS): cmd on macOS, win on Windows, super on Linux.
+        let host = |mac_key: &str| if cfg!(target_os = "macos") { mac_key.to_string() } else if cfg!(target_os = "windows") { mac_key.replace("cmd", "win") } else { mac_key.replace("cmd", "super") };
+        assert_eq!(default_key(&s, "workspace::ToggleSidebar"), host("alt-cmd-b"));
+        assert_eq!(default_key(&s, "nav_history::GoBack"), host("cmd-["));
         // 搜索文档 moved by the user to ⌘[: 后退 gives it up, 前进 keeps ⌘].
         let mine = custom(&[("workspace::FocusSearch", "cmd-[")]);
         let s = Shortcuts { custom: yield_to_custom(&base, mine), base };
