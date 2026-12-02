@@ -10,6 +10,10 @@ on:
         description: Run the platform's workspace tests and Clippy
         type: boolean
         default: false
+      package:
+        description: Build, self-test and upload release packages
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -49,19 +53,21 @@ jobs:
         run: scripts/check.sh
 
       - name: Package DMG and updater ZIP
+        if: inputs.package
         env:
           SIGNING_IDENTITY: '-'
         run: scripts/release.sh
 
       - name: Test Intel update validation under Rosetta
-        if: inputs.platform == 'macos-intel'
+        if: inputs.package && inputs.platform == 'macos-intel'
         run: cargo test --release --locked --no-fail-fast --target "$MACOS_TARGET" --bin quiet_md update::tests
 
       - name: Release self-test of the package
+        if: inputs.package
         run: scripts/self-test-macos.sh dist-release.*/quiet-md-*-macos-*-unsigned.zip "self-test/${{ inputs.platform }}"
 
       - name: Upload self-test report
-        if: always()
+        if: failure() && inputs.package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: self-test-${{ inputs.platform }}
@@ -72,6 +78,7 @@ jobs:
           retention-days: 7
 
       - name: Upload macOS packages
+        if: inputs.package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ inputs.platform }}-packages
@@ -107,6 +114,7 @@ jobs:
         shell: pwsh
         env:
           RUN_CHECKS: ${{ inputs.checks }}
+          RUN_PACKAGE: ${{ inputs.package }}
         run: |
           $ErrorActionPreference = 'Stop'
           $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
@@ -118,10 +126,13 @@ jobs:
               & python scripts/check.py
               if ($LASTEXITCODE -ne 0) { throw 'Windows checks failed' }
           }
-          & scripts/package-windows.ps1 -Iscc "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
-          if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
+          if ($env:RUN_PACKAGE -eq 'true') {
+              & scripts/package-windows.ps1 -Iscc "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
+              if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
+          }
 
       - name: Release self-test of the installer
+        if: inputs.package
         shell: pwsh
         run: |
           $setup = Get-ChildItem dist/windows/unsigned/quiet-md-*-windows-x64-setup.exe | Select-Object -First 1
@@ -129,7 +140,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Release self-test failed' }
 
       - name: Upload self-test report
-        if: always()
+        if: failure() && inputs.package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: self-test-windows-x64
@@ -140,6 +151,7 @@ jobs:
           retention-days: 7
 
       - name: Upload Windows installer
+        if: inputs.package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-x64-package
@@ -184,11 +196,13 @@ jobs:
         run: cargo check --locked --target wasm32-unknown-unknown --bin quiet_md
 
       - name: Package tarball and AppImage
+        if: inputs.package
         run: |
           scripts/package-linux.sh
           scripts/package-appimage.sh --no-build
 
       - name: Upload Linux packages
+        if: inputs.package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-x86_64-packages

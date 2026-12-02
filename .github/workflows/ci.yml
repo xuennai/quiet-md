@@ -121,21 +121,14 @@ jobs:
           echo "full=$full" >> "$GITHUB_OUTPUT"
 
   check:
-    name: test + clippy
+    name: macOS checks
     needs: gate
     if: needs.gate.outputs.full == 'true'
     uses: ./.github/workflows/build.yml
     with:
       platform: macos-arm64
       checks: true
-
-  macos-intel:
-    name: macOS Intel build
-    needs: gate
-    if: needs.gate.outputs.full == 'true'
-    uses: ./.github/workflows/build.yml
-    with:
-      platform: macos-intel
+      package: false
 
   windows-build:
     name: Windows x64 build
@@ -145,15 +138,17 @@ jobs:
     with:
       platform: windows-x64
       checks: true
+      package: true
 
   linux-build:
-    name: Linux x64 build + checks
+    name: Linux x64 checks
     needs: gate
     if: needs.gate.outputs.full == 'true'
     uses: ./.github/workflows/build.yml
     with:
       platform: linux-x64
       checks: true
+      package: false
 
   single-package:
     # Also lets a fork test a package on a branch before Build packages reaches main.
