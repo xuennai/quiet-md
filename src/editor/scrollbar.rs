@@ -26,8 +26,6 @@ pub struct Scrollbar {
     grab: Cell<Option<(Pixels, Pixels, Pixels)>>,
     fade: crate::design::scroll::Fade,
     tone: crate::design::scroll::Tone,
-    /// The pointer was over the table last paint (a wide table's bar).
-    over: Cell<bool>,
 }
 
 /// A thumb being dragged. It stays under the pointer, and the page follows
@@ -206,7 +204,6 @@ impl Editor {
 pub(super) fn table_scrollbar(handle: ScrollHandle, sb: std::rc::Rc<Scrollbar>) -> Canvas<Option<(Pixels, Pixels, Hitbox)>> {
     let sb2 = sb.clone();
     let list = handle.clone();
-    let area = handle.clone();
     canvas(
         move |bounds, window, _| {
             let max = list.max_offset().x;
@@ -233,16 +230,9 @@ pub(super) fn table_scrollbar(handle: ScrollHandle, sb: std::rc::Rc<Scrollbar>) 
             let hovered = hitbox.is_hovered(window);
             sb.hot.set(hovered);
             let dragging = sb.grab.get().is_some();
-            // shown while the pointer is over the table, as shadcn's ScrollArea is over its box
-            let over = area.bounds().contains(&window.mouse_position()) || bounds.contains(&window.mouse_position());
-            if over != sb.over.get() { sb.over.set(over); }
-            window.on_mouse_event({
-                let (sb, area) = (sb.clone(), area.clone());
-                move |ev: &MouseMoveEvent, phase, window, _| {
-                    if phase == DispatchPhase::Bubble && (area.bounds().contains(&ev.position) || bounds.contains(&ev.position)) != sb.over.get() { window.refresh(); }
-                }
-            });
-            let a = sb.fade.step(over || hovered || dragging, f32::from(left), window, cx);
+            // always shown while the table is wider than its room (as Feishu's): a mouse wheel on Windows
+            // scrolls only down, and a bar that waited for the pointer was never found
+            let a = sb.fade.step(true, f32::from(left), window, cx);
             let tone = sb.tone.step(if dragging { HELD } else if hovered { HOVER } else { 0. }, window, cx);
             let thumb = Bounds::new(point(left, bounds.top() + px(INSET)), size(w, px(W)));
             if a > 0. { window.paint_quad(fill(thumb, thumb_tone(tone, a)).corner_radii(px(W / 2.))); }

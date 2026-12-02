@@ -2,7 +2,8 @@
 //! `fdl_core::editor::vim` — key dispatch, `j`/`k` by laid-out rows, Flash's
 //! labels, the mode badge and the which-key card. The state machine edits only
 //! through `Core`; each consumed key ends in `Editor::changed()` as other edits do.
-//! Ported from #286 by zhaohang1205.
+//! Ported from #286 by zhaohang1205. ⌘⇧J (Ctrl+Shift+J) turns it on and off (the 快捷键 drawer
+//! lists it; no "…" menu row), with a toast as ⌘⇧T's.
 
 use super::core::{Pos, Selection};
 use super::view::{Editor, EditorEvent};
@@ -12,6 +13,26 @@ use crate::settings::tr;
 use fdl_core::editor::vim::{FlashKeyResult, Operator, PendingPrefix, VimKey, VimMode, VimViewCmd};
 use gpui::*;
 use std::ops::Range;
+
+actions!(workspace, [ToggleVim]);
+
+pub fn bind_keys(cx: &mut App) { cx.bind_keys([KeyBinding::new("cmd-shift-j", ToggleVim, None)]); }
+
+impl crate::app::Workspace {
+    /// ⌘⇧J: flips 设置's Vim 编辑模式 (preferences.json) and says what it did.
+    pub fn toggle_vim(&mut self, cx: &mut Context<Self>) {
+        let on = !crate::settings::vim();
+        self.set_pref(|p| p.vim = on, cx);
+        self.show_toast(if on { tr("Vim 编辑模式已打开", "Vim mode on") } else { tr("Vim 编辑模式已关闭", "Vim mode off") }, cx);
+    }
+}
+
+/// The column `j` / `k` keep after a key (Vim's curswant): theirs while they move, none once
+/// anything else moves the caret (the next `j` / `k` takes it from where the caret is), the
+/// line's end after `$`.
+fn sticky_goal(goal: Option<Pixels>, vertical: bool, moved: bool, dollar: bool) -> Option<Pixels> {
+    if vertical { goal } else if dollar { Some(px(1.0e6)) } else if moved { None } else { goal }
+}
 
 impl Editor {
     pub fn vim_enabled(&self) -> bool { crate::settings::vim() && !self.read_only }
@@ -89,12 +110,16 @@ impl Editor {
                 FlashKeyResult::Ignored => return false,
                 FlashKeyResult::Stay | FlashKeyResult::Cancelled => cx.notify(),
                 FlashKeyResult::Refresh => { self.refresh_flash_targets(); cx.notify(); }
-                FlashKeyResult::Jumped { changed } => if changed { self.changed(window, cx) } else { cx.notify() },
+                FlashKeyResult::Jumped { changed } => { self.goal_x = None; if changed { self.changed(window, cx) } else { cx.notify() } }
             }
             return true;
         }
+        let (before, dollar) = (self.core.sel.head, vk.ch == Some('$') && !vk.ctrl);
         let outcome = self.vim.handle_key(&mut self.core, vk);
         if !outcome.consumed { return false }
+        let vertical = matches!(outcome.view_cmd, Some(VimViewCmd::MoveVertical { .. } | VimViewCmd::HalfPage { .. }));
+        let goal = sticky_goal(self.goal_x, vertical, self.core.sel.head != before, dollar);
+        if goal != self.goal_x { self.goal_x = goal; self.caret_row_end = None; }
         let Some(cmd) = outcome.view_cmd else {
             if outcome.changed {
                 self.toolbar_hidden = true;
@@ -302,7 +327,7 @@ fn to_vim_key(ks: &Keystroke) -> Option<VimKey> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Keystroke, Modifiers, to_vim_key};
+    use super::{Keystroke, Modifiers, px, sticky_goal, to_vim_key};
 
     fn ks(key: &str, key_char: Option<&str>, m: Modifiers) -> Keystroke { Keystroke { modifiers: m, key: key.into(), key_char: key_char.map(str::to_string) } }
 
@@ -320,5 +345,17 @@ mod tests {
         let ctrl_r = to_vim_key(&ks("r", Some("\u{12}"), Modifiers { control: true, ..Default::default() })).unwrap();
         assert!(ctrl_r.ctrl && ctrl_r.ch == Some('r'));
         assert_eq!(to_vim_key(&ks("escape", None, Modifiers::default())).unwrap().ch, None);
+    }
+
+    /// The report of 2026-12-02 (k going left): `l`, `w`, `0`… left the column `j` / `k` had
+    /// kept, so the next `k` went back to it.
+    #[test]
+    fn sideways_moves_drop_the_kept_column() {
+        let kept = Some(px(370.));
+        assert_eq!(sticky_goal(kept, false, true, false), None);
+        assert_eq!(sticky_goal(kept, true, true, false), kept);
+        assert_eq!(sticky_goal(kept, false, false, false), kept);
+        assert_eq!(sticky_goal(None, false, false, true), Some(px(1.0e6)));
+        assert_eq!(sticky_goal(kept, false, true, true), Some(px(1.0e6)));
     }
 }

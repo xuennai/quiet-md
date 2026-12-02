@@ -523,6 +523,22 @@ mod tests {
     }
 
     #[test]
+    fn scaled_displays_centre_the_column_with_a_fixed_outline() {
+        // Windows at 125% / 150% / 175%: panes of fractional logical width. The column stays
+        // centred and the outline keeps its own width, whatever share of the window that is.
+        for scale in [1.25f32, 1.5, 1.75] {
+            for phys in [1366., 1600., 1920., 2560., 3840.] {
+                let o = phys / scale - 280.;
+                for (max, w) in [(820., 140.), (1020., 236.5)] {
+                    let l = page_layout(o, Some(max), Some(w), true);
+                    assert!((l.ml - l.mr).abs() < 1e-3, "{scale} {phys}: {l:?}");
+                    assert!(matches!(l.cat, CatMode::Pinned(x) if x == w) || l.cat == CatMode::Forced, "{scale} {phys}: {l:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn full_width_narrows_for_the_outline_while_readable() {
         let l = page_layout(1200., None, Some(160.), true);
         assert_eq!((l.ml, l.mr, l.cat), (212., 66., CatMode::Pinned(160.)));

@@ -157,6 +157,16 @@ mod tests {
         let md = pc_binding(KeyBinding::new("cmd-shift-c", crate::editor::keymap::CopyMarkdown, Some("Editor"))).unwrap();
         assert_eq!(md.keystrokes().iter().map(unparse).collect::<Vec<_>>(), ["ctrl-shift-m"]);
     }
+    /// Vim 编辑模式's switch: ⌘⇧J, Ctrl+Shift+J on PCs, apart from 复制为 Markdown's Ctrl+Shift+M.
+    #[test]
+    fn vim_toggle_is_shift_j_on_every_platform() {
+        let vim = KeyBinding::new("cmd-shift-j", crate::editor::vim::ToggleVim, None);
+        assert_eq!(pc_binding(vim).unwrap().keystrokes().iter().map(unparse).collect::<Vec<_>>(), ["ctrl-shift-j"]);
+        let md = pc_binding(KeyBinding::new("cmd-shift-c", crate::editor::keymap::CopyMarkdown, Some("Editor"))).unwrap();
+        assert_eq!(md.keystrokes().iter().map(unparse).collect::<Vec<_>>(), ["ctrl-shift-m"]);
+        assert_eq!(super::keys("⌘ + Shift + J"), if cfg!(target_os = "macos") { "⌘ + Shift + J" } else { "Ctrl + Shift + J" });
+        assert_eq!(super::info("workspace::ToggleVim").map(|i| i.0), Some(2));
+    }
     /// 后退 / 前进: Alt+← / Alt+→ on PCs, which no PC-mapped key takes (word
     /// moves become Ctrl+←/→ there).
     #[test]
@@ -346,6 +356,7 @@ fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "Redo" => (2, "重做", "Redo"),
         "Copy" => (2, "复制", "Copy"),
         "CopyMarkdown" => (2, "复制为 Markdown", "Copy as Markdown"),
+        "ToggleVim" => (2, "Vim 编辑模式", "Vim mode"),
         "Cut" => (2, "剪切", "Cut"),
         "Paste" => (2, "粘贴", "Paste"),
         "SelectAll" => (2, "全选", "Select all"),

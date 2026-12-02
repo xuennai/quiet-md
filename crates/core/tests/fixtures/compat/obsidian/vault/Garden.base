@@ -1,0 +1,6 @@
+filters:
+  and:
+    - file.hasTag("compat")
+views:
+  - type: table
+    name: All

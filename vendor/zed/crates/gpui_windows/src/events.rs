@@ -782,6 +782,12 @@ impl WindowsWindowInner {
             return None;
         }
 
+        // quiet.md: no frame at all on Windows 10 (`frameless_on_windows_10`); maximized,
+        // the window still overhangs the screen by the frame, which the code below takes off.
+        if self.frameless && !self.state.is_maximized() {
+            return Some(0);
+        }
+
         unsafe {
             let params = lparam.0 as *mut NCCALCSIZE_PARAMS;
             let saved_top = (*params).rgrc[0].top;
@@ -1014,6 +1020,29 @@ impl WindowsWindowInner {
         };
 
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
+        // quiet.md: a frameless window (Windows 10) has no resize border outside the client
+        // area: its edges are the frame-wide strips just inside it.
+        if self.frameless && !self.state.is_maximized() {
+            let mut rect = RECT::default();
+            unsafe { GetClientRect(handle, &mut rect) }.log_err();
+            let (x, y) = (cursor_point.x, cursor_point.y);
+            let left = x < frame_x;
+            let right = x >= rect.right - frame_x;
+            let top = y < frame_y;
+            let bottom = y >= rect.bottom - frame_y;
+            let edge = match (left, right, top, bottom) {
+                (true, _, true, _) => Some(HTTOPLEFT),
+                (_, true, true, _) => Some(HTTOPRIGHT),
+                (true, _, _, true) => Some(HTBOTTOMLEFT),
+                (_, true, _, true) => Some(HTBOTTOMRIGHT),
+                (true, ..) => Some(HTLEFT),
+                (_, true, ..) => Some(HTRIGHT),
+                (_, _, true, _) => Some(HTTOP),
+                (_, _, _, true) => Some(HTBOTTOM),
+                _ => None,
+            };
+            return edge.map(|edge| edge as _).or(drag_area);
+        }
         if self.is_resizable
             && !self.state.is_maximized()
             && 0 <= cursor_point.y

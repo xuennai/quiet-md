@@ -257,6 +257,7 @@ pub fn bind_keys(cx: &mut App) {
     crate::modes::bind_keys(cx);
     crate::source_view::bind_keys(cx);
     crate::typewriter::bind_keys(cx);
+    crate::editor::vim::bind_keys(cx);
     crate::zoom::bind_keys(cx);
     crate::focus::bind_keys(cx);
     crate::nav_history::bind_keys(cx);
@@ -1282,7 +1283,7 @@ impl Workspace {
     /// one made from the 新建 menu) in the current place.
     pub fn new_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let parent = self.creation_parent();
-        self.create_doc(crate::settings::quick_new_markdown(), parent, window, cx);
+        self.create_doc(self.quick_markdown(parent.as_deref()), parent, window, cx);
     }
 
     /// A 快速笔记 window's own note: in the top-level folder Settings › 文档库 picks (2.8),
@@ -1299,7 +1300,7 @@ impl Workspace {
             })
         };
         let title = crate::time::expand_date(p.quick_note_name.trim(), now);
-        self.create_titled(crate::settings::quick_new_markdown(), parent, title.clone(), window, cx);
+        self.create_titled(self.quick_markdown(parent.as_deref()), parent, title.clone(), window, cx);
         self.quick_made = self.current.clone().map(|id| (id, title));
     }
 
@@ -2493,6 +2494,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|w, _: &crate::modes::ReadMode, window, cx| w.set_mode(true, window, cx)))
             .on_action(cx.listener(|w, _: &crate::source_view::ToggleSource, window, cx| w.toggle_source_view(window, cx)))
             .on_action(cx.listener(|w, _: &crate::typewriter::ToggleTypewriter, _, cx| w.set_typewriter(!crate::settings::typewriter(), true, cx)))
+            .on_action(cx.listener(|w, _: &crate::editor::vim::ToggleVim, _, cx| w.toggle_vim(cx)))
             .on_action(cx.listener(|w, _: &crate::zoom::ZoomInText, _, cx| w.zoom_text(Some(true), cx)))
             .on_action(cx.listener(|w, _: &crate::zoom::ZoomOutText, _, cx| w.zoom_text(Some(false), cx)))
             .on_action(cx.listener(|w, _: &crate::zoom::ResetTextZoom, _, cx| w.zoom_text(None, cx)))

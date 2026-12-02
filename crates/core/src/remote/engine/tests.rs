@@ -40,6 +40,15 @@ fn gitignore_keeps_the_persons_rules() {
 }
 
 #[test]
+fn the_quiet_folders_own_gitignore() {
+    let g = quiet_gitignore();
+    for r in ["history/", "index.json", "settings.json", ".lock", "trash/index.json", "moving/", "migration.json", "*.tmp", ".DS_Store"] { assert!(g.lines().any(|l| l == r), "{r}: {g}") }
+    // Only rules for .quiet/ and for any folder; the trash itself is synced.
+    assert!(!g.contains(".quiet/") && !g.contains(".assets") && !g.lines().any(|l| l == "trash/"), "{g}");
+    assert!(g.ends_with('\n'));
+}
+
+#[test]
 fn titles_of_the_documents() {
     let paths = ["方案/方案.xml", "周报.xml", ".assets/a.png", "周报.xml", ".quiet/meta/d.json", "白板.excalidraw"].map(String::from);
     assert_eq!(titles(&paths), ["方案", "周报", "白板"]);

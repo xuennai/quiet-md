@@ -88,11 +88,12 @@ pub fn browsers() -> Vec<&'static str> {
 pub fn browser_at(i: usize) -> String {
     i.checked_sub(1).and_then(|i| browsers().get(i).copied()).unwrap_or_default().to_string()
 }
-/// Whether ⌘N should make a Markdown file: the preferred 快捷新建 type, or the
-/// last one created from the 新建 menu when no fixed type is set.
-pub fn quick_new_markdown() -> bool {
+/// Whether ⌘N should make a Markdown file: the preferred 快捷新建 type; when
+/// none is fixed, Markdown in a folder where it is at home (an Obsidian vault,
+/// mostly `.md` files), else the last type created from the 新建 menu.
+pub fn quick_new_markdown_in(markdown_folder: bool) -> bool {
     let p = prefs();
-    match p.new_default.as_str() { "markdown" => true, "doc" => false, _ => p.last_new == "markdown" }
+    match p.new_default.as_str() { "markdown" => true, "doc" => false, _ => markdown_folder || p.last_new == "markdown" }
 }
 
 #[derive(Clone, Serialize, Deserialize)]

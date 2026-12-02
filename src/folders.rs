@@ -83,6 +83,17 @@ impl Workspace {
         self.open(id, window, cx);
     }
 
+    /// The 快捷新建 type for a document made under `parent`: Markdown in a
+    /// folder where it is at home (`markdown_by_default`), as Settings say otherwise.
+    pub(crate) fn quick_markdown(&self, parent: Option<&str>) -> bool {
+        let dir = match parent.map(|p| (p, crate::shared_store::top_of_row(p))) {
+            Some((_, Some(key))) => self.store.top_path(key),
+            Some((p, None)) => self.store.folder_dir(Some(p)),
+            None => self.store.folder_dir(None),
+        };
+        crate::settings::quick_new_markdown_in(dir.is_some_and(|d| fdl_core::markdown::markdown_by_default(&d)))
+    }
+
     pub(crate) fn creation_parent(&self) -> Option<String> {
         if self.view == View::Folder { self.folder_current.clone() }
         // Beside the open page; beside its folder when it is the folder's 正文 (#357).

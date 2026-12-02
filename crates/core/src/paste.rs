@@ -1192,16 +1192,23 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
                 if indent_of(l) <= ind {
                     break;
                 }
-                sub.push(dedent(l, col.min(indent_of(l))));
+                sub.push(l);
                 j += 1;
             }
+            // Set back by the least indented of them, not the marker's width: a child written four
+            // spaces in (as the writer does, and Obsidian under `- `) is not words starting with spaces.
+            let base = sub.iter().filter(|l| !l.trim().is_empty()).map(|l| indent_of(l)).min().unwrap_or(col).min(col.max(4));
+            let sub: Vec<&str> = sub.into_iter().map(|l| dedent(l, base)).collect();
             let (kind, text) = match todo_prefix(content) {
                 Some((done, rest)) => (BlockKind::Todo { done }, rest),
                 None => match marker {
                     Marker::Bullet => (BlockKind::Bullet, content),
                     Marker::Ordered(n) => {
-                        let cont = last_list && matches!(out.last().map(|b| &b.kind), Some(BlockKind::Ordered { .. }));
-                        (BlockKind::Ordered { seq: (!cont && n != 1).then_some(n) }, content)
+                        let after = matches!(out.last().map(|b| &b.kind), Some(BlockKind::Ordered { .. }));
+                        let cont = last_list && after;
+                        // A list set apart from the one before it starts again, at 1 too: left
+                        // to count on, it would go on from the other (`3.` written back).
+                        (BlockKind::Ordered { seq: (!cont && (n != 1 || after)).then_some(n) }, content)
                     }
                 },
             };
@@ -1219,7 +1226,8 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         // `＃` as typed with a Chinese input method counts too.
         let hashes = body.chars().take_while(|&c| c == '#' || c == '＃').count();
         let hlen: usize = body.chars().take(hashes).map(char::len_utf8).sum();
-        if (1..=9).contains(&hashes) && body[hlen..].starts_with([' ', '\t']) {
+        // A file's headings go to six levels, as anywhere Markdown is read: `####### x` is words there.
+        if (1..=if off.file { 6 } else { 9 }).contains(&hashes) && body[hlen..].starts_with([' ', '\t']) {
             let t = body[hlen..].trim().trim_end_matches(['#', '＃']).trim_end();
             out.push(Block::new(BlockKind::Heading { level: hashes as u8, seq_auto: false }, md_inline(t)));
             i += 1;
@@ -1233,7 +1241,16 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         if quote_line(body).is_some() && !off.quote {
             let mut sub = vec![];
             while i < lines.len() {
-                let Some(r) = quote_line(lines[i].trim()) else { break };
+                let Some(r) = quote_line(lines[i].trim()) else {
+                    // In a file, a line going on from a quote's words without `>` is still the quote's (CommonMark's lazy line).
+                    let l = lines[i];
+                    let lazy = off.file && sub.last().is_some_and(|s: &&str| !s.trim().is_empty()) && !l.trim().is_empty() && list_item(l).is_none()
+                        && fence(l).is_none() && !divider(l) && !l.trim_start().starts_with(['#', '|']) && indent_of(l) < 4;
+                    if !lazy { break }
+                    sub.push(l.trim());
+                    i += 1;
+                    continue;
+                };
                 sub.push(r);
                 i += 1;
             }

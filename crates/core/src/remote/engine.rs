@@ -88,9 +88,17 @@ const GITIGNORE_END: &str = "# <<< Quiet.md";
 const GITIGNORE: &[&str] = &[
     ".quiet/.lock", ".quiet/index.json", ".quiet/index.json.bak", ".quiet/*.corrupt-*", ".quiet/settings.json",
     ".quiet/history/", ".quiet/history-trash/", ".quiet/before-folders-*/", ".quiet/trash/index.json", ".quiet/trash/index.json.v5", ".assets/thumbs/",
-    ".quiet/meta/*.json.single", ".quiet/meta/*.tmp/",
+    ".quiet/meta/*.json.single", ".quiet/meta/*.tmp/", ".quiet/moving/", ".quiet/removed-assets/", ".quiet/migration.json", ".quiet/migration.json.rejected",
     "*.sqlite-journal", "*.tmp", ".DS_Store", "Thumbs.db",
 ];
+
+/// `.quiet/.gitignore`, written once when a library is made: `GITIGNORE`'s
+/// rules for `.quiet/` and for any folder, so a vault already in git (an
+/// Obsidian one) keeps Quiet's local files out without a rule of its own.
+pub fn quiet_gitignore() -> String {
+    let rules = GITIGNORE.iter().filter_map(|r| r.strip_prefix(".quiet/").or((!r.contains('/')).then_some(*r)));
+    format!("# Quiet.md：本机文件，不进 git\n{}\n", rules.collect::<Vec<_>>().join("\n"))
+}
 
 /// `.gitignore` with Quiet's marked part put in or brought up to date;
 /// everything outside the markers stays as the person wrote it.

@@ -204,6 +204,14 @@ A Markdown page is written as standard Markdown (`markdown::write_file`): one bl
 - **A line break inside a block** (Shift + Enter) is `<br>`; `<br/>` and `<br />` read the same.
 - **Text that would read as one of these** is escaped: a paragraph saying `&nbsp;` is `\&nbsp;`, `&#32;` in text is `\&#32;`, `<br>` is `\<br>`.
 
+**An edited block keeps how the file wrote it.** A block that did change is written in standard form, then given back what the file had where that reads the same (`markdown::as_written`): the list marker of each line (`*`, `+`, `1)`, `[X]`), tabs for nesting, a `~~~` fence and the language name as written (an unknown one, such as `dataview`, unchanged), quote lines without `>` blank lines, a table's alignment row. Of the escapes standard form adds, only the ones the reader needs stay (`least_escaped`, judged by reading the result back); escapes the author wrote stay too. Text at the start of a line that would open a block (`1.`, `#`, `-`, `>`) is escaped. The result is read back before it is written; if it does not read as the document, the edited blocks are written fully escaped, and only then is the whole file written in standard form — not even then where standard form misreads too, so untouched lines are never given up for a form that is wrong anyway.
+
+In a file, `~x~` is text (pasted Markdown still reads it as a strikethrough), a heading has at most six `#`, and a fence label names a language only by its exact name or alias.
+
+**In an Obsidian vault** (a folder above the file holds `.obsidian/`), `.obsidian/app.json` is read, never written:
+- `alwaysUpdateLinks: false`: renaming or moving a page does not rewrite the `[[…]]` links and `![[…]]` embeds that name it; otherwise both are rewritten.
+- `attachmentFolderPath`, `useMarkdownLinks`, `newLinkFormat`: a library picture or file a Markdown file in the vault uses is copied, when the file is saved, to the attachment folder (a pasted picture named `Pasted image YYYYMMDDHHMMSS`, a clash numbered ` 1`), and linked as `![[…]]` or `![](…)` by the shortest unique path, from the vault's top, or from the file, as the vault is set. A picture without a caption is linked that way too when its block changes.
+
 Reading, `&#…;` and `&#x…;` anywhere in a line are the characters they name. Older builds read these lines as the text they spell (`&nbsp;`, `&#32;`, `<br>`); the library layout is unchanged, so `store::FORMAT` is too.
 
 ## DocxXML

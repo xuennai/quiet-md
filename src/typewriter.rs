@@ -14,8 +14,6 @@ actions!(workspace, [ToggleTypewriter, ToggleParagraphFocus]);
 
 /// The "…" menu row's glyph: a line held between two arrows.
 pub const ICON: &str = "valign-middle";
-/// 段落聚焦's glyph: a framed line between faded ones (project artwork).
-pub const FOCUS_ICON: &str = "paragraph-focus";
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("cmd-shift-t", ToggleTypewriter, None), KeyBinding::new("cmd-shift-f", ToggleParagraphFocus, None)]);

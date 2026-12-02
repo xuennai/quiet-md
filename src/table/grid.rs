@@ -866,7 +866,9 @@ fn scrollbars(v: &TableView, max_x: f32, max_y: f32, size_: Size<f32>, (lx, ly):
             .into_any_element());
     }
     // drawn as the shared ScrollArea's (`design::scroll::Thumb`): its width, inset, colour and tones,
-    // shown while the pointer is over the grid, a thumb is held or it scrolls, fading out after
+    // the one down shown while the pointer is over the grid, a thumb is held or it scrolls, fading out
+    // after; the one across always, while the columns are wider than their room (as Feishu's: a mouse
+    // wheel on Windows scrolls only down, and a bar that waited for the pointer was never found)
     let thumbs = v.bar_thumbs.clone();
     let (sx, sy) = (v.scroll.x, v.scroll.y);
     let held = match v.drag { Some(Drag::Thumb { across, .. }) => Some(across), _ => None };
@@ -880,7 +882,7 @@ fn scrollbars(v: &TableView, max_x: f32, max_y: f32, size_: Size<f32>, (lx, ly):
         if let Some((left, len, _)) = across {
             let thumb = Bounds::new(point(b.left() + px(left), b.bottom() - px(PAD + THUMB)), size(px(len), px(THUMB)));
             let zone = Bounds::new(point(b.left() + px(left), b.bottom() - px(BAR)), size(px(len), px(BAR)));
-            thumbs[1].paint(thumb, zone, over || held.is_some(), held == Some(true), sx, window, cx);
+            thumbs[1].paint(thumb, zone, true, held == Some(true), sx, window, cx);
         }
     }).absolute().inset_0().into_any_element());
     out

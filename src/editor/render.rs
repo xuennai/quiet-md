@@ -1715,6 +1715,17 @@ impl Editor {
         Some((f32::from(y - view.top()), f32::from(view.size.height), f32::from(view.top())))
     }
 
+    /// devtools `sel`: the caret's unit (in document order), offset, x and y on the page, the
+    /// text just after it, and the goal column `j`/`k` keep.
+    #[cfg(feature = "devtools")]
+    pub fn sel_probe(&self) -> String {
+        let h = self.core.sel.head;
+        let unit = self.core.units().iter().position(|u| u.id == h.block).map_or(-1, |i| i as i64);
+        let at = self.cache.borrow().get(&h.block).map(|l| l.position_for(h.offset)).map_or((-1., -1.), |p| (f32::from(p.x), f32::from(p.y)));
+        let next: String = self.core.text_of(h.block).map(|t| t.text[h.offset.min(t.len())..].chars().take(6).collect()).unwrap_or_default();
+        format!("unit {unit} off {} x {:.1} y {:.1} goal {:?} next {next:?}", h.offset, at.0, at.1, self.goal_x.map(f32::from))
+    }
+
     /// 段落聚焦: the rows that stay clear, first to last (the title is row 0):
     /// the caret's, or every one the selection spans. `None` dims nothing.
     fn lit_rows(&self) -> Option<(usize, usize)> {
