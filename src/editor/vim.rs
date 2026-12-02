@@ -16,6 +16,12 @@ use std::ops::Range;
 
 actions!(workspace, [ToggleVim]);
 
+/// How long a pending key (d, c, g, f, [, s…) waits before its which-key card shows: one who
+/// types on never sees it; the mode badge shows the keys at once (`NORMAL · 2d`).
+const WHICH_KEY_DELAY: std::time::Duration = std::time::Duration::from_millis(1000);
+/// The space leader is a menu one looks for: its card comes sooner.
+const WHICH_KEY_DELAY_SPACE: std::time::Duration = std::time::Duration::from_millis(400);
+
 pub fn bind_keys(cx: &mut App) { cx.bind_keys([KeyBinding::new("cmd-shift-j", ToggleVim, None)]); }
 
 impl crate::app::Workspace {
@@ -25,6 +31,12 @@ impl crate::app::Workspace {
         self.set_pref(|p| p.vim = on, cx);
         self.show_toast(if on { tr("Vim 编辑模式已打开", "Vim mode on") } else { tr("Vim 编辑模式已关闭", "Vim mode off") }, cx);
     }
+}
+
+/// The which-key card's delay for what waits for a key (Flash, a prefix, an operator).
+fn which_key_delay(flash: bool, prefix: Option<PendingPrefix>, op: Option<Operator>) -> Option<std::time::Duration> {
+    if prefix == Some(PendingPrefix::Space) { return Some(WHICH_KEY_DELAY_SPACE) }
+    (flash || prefix.is_some() || op.is_some()).then_some(WHICH_KEY_DELAY)
 }
 
 /// The column `j` / `k` keep after a key (Vim's curswant): theirs while they move, none once
@@ -55,6 +67,7 @@ impl Editor {
     /// 设置 turned Vim on or off: start in Normal, or drop what was pending.
     pub fn vim_pref_changed(&mut self, cx: &mut Context<Self>) {
         self.vim = Default::default();
+        (self.which_key.0, self.which_key.1) = (false, None);
         if self.vim_enabled() { self.vim.enter_normal(&mut self.core); }
         cx.notify();
     }
@@ -90,17 +103,18 @@ impl Editor {
             self.discard_marked();
             self.vim.enter_normal(&mut self.core);
             cx.stop_propagation();
+            self.time_which_key(cx);
             return self.changed(window, cx);
         }
         // ⌘ (Ctrl's shortcuts off the Mac stay Vim's: ⌃R, ⌃D…), ⌥ and composition keep their own way.
         if ks.modifiers.platform || ks.modifiers.alt || ks.modifiers.function || self.marked.is_some() { return }
         let Some(vk) = to_vim_key(ks) else { return };
-        if self.run_vim_key(vk, window, cx) { cx.stop_propagation(); }
+        if self.run_vim_key(vk, window, cx) { cx.stop_propagation(); self.time_which_key(cx); }
     }
 
     /// ⌃R ⌃D ⌃U ⌃O ⌃I, bound in "EditorVim" (keymap.rs) so the window's keys don't take them.
     pub(super) fn vim_ctrl(&mut self, c: char, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.vim_enabled() || self.vim_overlay_busy() || !self.run_vim_key(VimKey::ctrl_char(c), window, cx) { cx.propagate(); }
+        if !self.vim_enabled() || self.vim_overlay_busy() || !self.run_vim_key(VimKey::ctrl_char(c), window, cx) { cx.propagate(); } else { self.time_which_key(cx); }
     }
 
     /// One key through the state machine; false when Vim leaves it alone.
@@ -230,6 +244,26 @@ impl Editor {
         }).absolute().inset_0().into_any_element())
     }
 
+    /// What is pending: the which-key card's delay, `None` when nothing waits for a key.
+    fn which_key_wait(&self) -> Option<std::time::Duration> {
+        if !self.vim_enabled() { return None }
+        which_key_delay(self.vim.flash.active, self.vim.pending_prefix, self.vim.pending_op)
+    }
+
+    /// After each Vim key: the card goes, and comes back only if that key is still pending once
+    /// its delay has passed without another.
+    fn time_which_key(&mut self, cx: &mut Context<Self>) {
+        let was = self.which_key.0;
+        (self.which_key.0, self.which_key.1) = (false, None);
+        if let Some(wait) = self.which_key_wait() {
+            self.which_key.1 = Some(cx.spawn(async move |e, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = e.update(cx, |e, cx| { if e.which_key_wait().is_some() { e.which_key.0 = true; cx.notify(); } });
+            }));
+        }
+        if was { cx.notify(); }
+    }
+
     /// The mode at the note's bottom right: an outline badge in Normal, a filled one in the others.
     pub(super) fn render_vim_badge(&self) -> Option<AnyElement> {
         if !self.vim_enabled() { return None }
@@ -239,7 +273,7 @@ impl Editor {
 
     /// What the pending key goes on with (a which-key card): a popover of rows, keys on the right.
     pub(super) fn render_which_key(&self) -> Option<AnyElement> {
-        if !self.vim_enabled() { return None }
+        if !self.which_key.0 || self.which_key_wait().is_none() { return None }
         let (title, items): (&str, Vec<(&str, &str)>) = if self.vim.flash.active {
             (tr("Flash 跳转", "Flash jump"), vec![
                 (tr("输入字符缩小范围", "Type to narrow"), "a–z"),
@@ -327,7 +361,7 @@ fn to_vim_key(ks: &Keystroke) -> Option<VimKey> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Keystroke, Modifiers, px, sticky_goal, to_vim_key};
+    use super::{Keystroke, Modifiers, Operator, PendingPrefix, WHICH_KEY_DELAY, WHICH_KEY_DELAY_SPACE, px, sticky_goal, to_vim_key, which_key_delay};
 
     fn ks(key: &str, key_char: Option<&str>, m: Modifiers) -> Keystroke { Keystroke { modifiers: m, key: key.into(), key_char: key_char.map(str::to_string) } }
 
@@ -357,5 +391,16 @@ mod tests {
         assert_eq!(sticky_goal(kept, false, false, false), kept);
         assert_eq!(sticky_goal(None, false, false, true), Some(px(1.0e6)));
         assert_eq!(sticky_goal(kept, false, true, true), Some(px(1.0e6)));
+    }
+
+    /// The card waits for a pause (the space leader's shorter); a count alone shows none.
+    #[test]
+    fn which_key_waits_for_a_pause() {
+        assert_eq!(which_key_delay(false, None, Some(Operator::Delete)), Some(WHICH_KEY_DELAY));
+        assert_eq!(which_key_delay(false, Some(PendingPrefix::G), None), Some(WHICH_KEY_DELAY));
+        assert_eq!(which_key_delay(true, None, None), Some(WHICH_KEY_DELAY));
+        assert_eq!(which_key_delay(false, Some(PendingPrefix::Space), None), Some(WHICH_KEY_DELAY_SPACE));
+        assert_eq!(which_key_delay(false, None, None), None);
+        assert!(WHICH_KEY_DELAY_SPACE < WHICH_KEY_DELAY);
     }
 }

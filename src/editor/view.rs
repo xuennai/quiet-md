@@ -365,6 +365,9 @@ pub struct Editor {
     pub restore_top: Option<(usize, f32)>,
     /// Vim 编辑模式 (设置 › 通用): its mode, pending keys and register (src/editor/vim.rs).
     pub(super) vim: fdl_core::editor::vim::VimState,
+    /// Vim's which-key card is up: a pending key held past `vim::WHICH_KEY_DELAY` (the timer);
+    /// and whether the window was active at the last frame (a window going to the back takes the card).
+    pub(super) which_key: (bool, Option<Task<()>>, bool),
     _subs: Vec<Subscription>,
 }
 
@@ -591,6 +594,7 @@ impl Editor {
             btn,
             rm,
             vim: Default::default(),
+            which_key: (false, None, false),
             _subs: subs,
         };
         e.cat_seen.1 = e.core.sel.head.block;
@@ -677,6 +681,7 @@ impl Editor {
         self.cat_width.0 = None;
         self.ro_doc = self.read_only.then(|| self.core.doc.clone());
         self.vim = Default::default();
+        (self.which_key.0, self.which_key.1) = (false, None);
         self.follow_open_board(board_at, cx);
         self.refresh_find(false, cx);
         cx.notify();

@@ -150,7 +150,7 @@
 
 ## 기여자
 
-Quiet을 함께 만들어 주신 모든 분께 감사드립니다. 이슈와 풀 리퀘스트를 환영합니다. 빌드, 테스트, 코드 규칙은 [CONTRIBUTING.md](../../CONTRIBUTING.md)에 있습니다.
+Quiet을 함께 만들어 주신 모든 분께 감사드립니다. 이슈를 환영합니다. 지금은 풀 리퀘스트보다 이슈를 권장합니다. 빌드, 테스트, 코드 규칙은 [CONTRIBUTING.md](../../CONTRIBUTING.md)에 있습니다.
 
 [![기여자](https://raw.githubusercontent.com/s1dashu/quiet-md/contributors-assets/docs/images/contributors.svg?v=1)](https://github.com/s1dashu/quiet-md/graphs/contributors)
 

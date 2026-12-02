@@ -1945,6 +1945,10 @@ impl Editor {
             window.request_animation_frame();
         }
         let focused = self.focus.is_focused(window);
+        // The which-key card goes when the note or the window loses the focus: it does not wait to come back.
+        let active = window.is_window_active();
+        if (!focused || (self.which_key.2 && !active)) && (self.which_key.0 || self.which_key.1.is_some()) { self.which_key.0 = false; self.which_key.1 = None; }
+        self.which_key.2 = active;
         self.below_h = self.below_height();
         self.sync_items(focused, super::cover::cover_height(window));
         self.sync_lit(window);

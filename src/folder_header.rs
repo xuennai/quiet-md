@@ -46,14 +46,14 @@ impl Workspace {
                     cx.notify();
                 }))
         };
-        // its "+", last and in sight: the 新建 menu every "+" opens, 导入 at its end (`render_create_menu`)
+        // its "+", last and in sight: the 新建 menu every "+" opens, its 导入 submenu at its end (`render_create_menu`)
         let primary = {
             let parent = Some(folder.to_string());
             let open = self.create_menu.as_ref().is_some_and(|m| m.2 == "create-folder");
             icon_btn("folder-new", "plus").relative().has_popup().selected(open).child(self.folder_page.track("create-folder"))
                 .when(!open, |d| d.tip(tr("新建", "New"), Some(crate::shortcuts::hint("workspace::NewDoc", "⌘ + N"))))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| { let Some(b) = w.folder_page.anchor("create-folder") else { return }; let pos = hang(b, Align::End, None).0; w.create_menu = if open { None } else { Some((parent.clone(), pos, "create-folder".into())) }; cx.notify(); }))
+                .on_click(cx.listener(move |w, _: &ClickEvent, window, cx| { let Some(b) = w.folder_page.anchor("create-folder") else { return }; let pos = hang(b, Align::End, None).0; w.set_create_menu(if open { None } else { Some((parent.clone(), pos, "create-folder".into())) }, window, cx); }))
         };
         let right = div().relative().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP))
             .child(primary).child(display).child(search).child(more).child(self.folder_page.track("tb-right"));

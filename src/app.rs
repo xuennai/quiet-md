@@ -436,6 +436,8 @@ pub struct Workspace {
     /// The 新建 menu open: the folder it creates in, where it hangs, and the "+" it hangs from (its
     /// key), which shows open by that key rather than by matching where it now sits.
     pub create_menu: Option<(Option<String>, Point<Pixels>, SharedString)>,
+    /// The 新建 menu's keyboard and 导入 submenu.
+    pub create_nav: crate::folders::CreateNav,
     /// A breadcrumb's "…" open: the crumbs it folds, where its menu hangs.
     pub crumb_menu: Option<(Vec<crate::folders::Crumb>, Point<Pixels>, Anchor)>,
     pub folder_drag: crate::sidebar_drag::SidebarDrag,
@@ -799,6 +801,7 @@ impl Workspace {
             sidebar_drag: false,
             folder_current: None,
             create_menu: None,
+            create_nav: Default::default(),
             crumb_menu: None,
             folder_drag: Default::default(),
             tree_writes: Default::default(),
@@ -2352,7 +2355,7 @@ impl Render for Workspace {
         let folder_drag_overlay = self.render_folder_drag_overlay(cx);
         let card_drag_overlay = self.render_card_drag_overlay(window, cx);
         let file_drop = self.render_file_drop(window, cx);
-        let create_menu = self.render_create_menu(cx);
+        let create_menu = self.render_create_menu(window, cx);
         let crumb_menu = self.render_crumb_menu(cx);
         let search = self.render_search(window, cx);
         let doc_menu = self.render_doc_menu(window, cx);

@@ -543,12 +543,11 @@ impl Workspace {
             .child({ let slot = slot.clone(); canvas(move |b, _, _| { record.borrow_mut().insert(slot.clone(), b); }, |_, _, _, _| {}).absolute().inset_0() })
             .tip(crate::settings::tr("新建", "New"), None)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |w, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 w.row_menu = None;
                 let Some(pos) = lookup.borrow().get(&slot).copied().map(anchor) else { return };
-                w.create_menu = if open { None } else { Some((Some(id.clone()), pos, slot.clone().into())) };
-                cx.notify();
+                w.set_create_menu(if open { None } else { Some((Some(id.clone()), pos, slot.clone().into())) }, window, cx);
             }))
     }
 

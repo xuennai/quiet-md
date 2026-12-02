@@ -25,6 +25,24 @@ const MARKDOWN_EXTS: [&str; 4] = ["md", "markdown", "mark", "txt"];
 #[derive(Clone, Copy)]
 pub(crate) enum ImportKind { Markdown, Folder, SiYuan, DocxXml, Csv }
 
+/// What a 导入 row does: a kind of file to pick, or the 从其他应用导入… panel.
+#[derive(Clone, Copy)]
+pub(crate) enum ImportPick { Kind(ImportKind), Apps }
+
+/// The 导入 rows, in order: id, glyph, label, a second line, what it does.
+pub(crate) fn import_list() -> Vec<(&'static str, &'static str, &'static str, Option<&'static str>, ImportPick)> {
+    use crate::settings::tr;
+    vec![
+        // Everything here copies in; only the header's 添加文件夹 uses a folder where it is.
+        ("import-md", "doc-md", tr("导入 Markdown 文件…", "Import Markdown Files…"), None, ImportPick::Kind(ImportKind::Markdown)),
+        // 导入 and 添加文件夹 are easily taken for each other: this one says it copies
+        ("import-folder", "folder", tr("导入文件夹…", "Import Folder…"), Some(tr("复制一份进来，原文件夹保持原样", "Copies it in; the original stays put")), ImportPick::Kind(ImportKind::Folder)),
+        ("import-apps", "import", tr("从其他应用导入…", "Import from Another App…"), None, ImportPick::Apps),
+        ("import-xml", "doc", tr("导入 DocxXML…", "Import DocxXML…"), None, ImportPick::Kind(ImportKind::DocxXml)),
+        ("import-csv", "table-import", tr("从 CSV 新建数据库…", "New Database from CSV…"), None, ImportPick::Kind(ImportKind::Csv)),
+    ]
+}
+
 /// 导入文件夹 refuses folders with more documents than this.
 pub(crate) const IMPORT_FOLDER_LIMIT: usize = 2000;
 /// Bigger files are not documents.
@@ -792,29 +810,20 @@ impl Workspace {
             .with_priority(3).into_any_element())
     }
 
-    /// The 导入 menu's rows, bringing things into `parent` (None: the top-level folder in front): that menu, and
-    /// the end of a top-level folder's "+" menu in the sidebar.
+    /// The 导入 rows, bringing things into `parent` (None: the top-level folder in front): the 导入 submenu
+    /// of every 新建 menu.
     pub(crate) fn import_items(&self, parent: Option<String>, cx: &mut Context<Self>) -> Vec<crate::design::MenuItem> {
-        let item = |id: &'static str, glyph: &'static str, label: &'static str, kind: ImportKind| {
+        import_list().into_iter().map(|(id, glyph, label, desc, pick)| {
             let parent = parent.clone();
-            crate::design::MenuItem::new(id).icon(glyph).label(label)
-                .on_click(cx.listener(move |w, _, window, cx| { w.create_menu = None; w.open_import_kind(kind, parent.clone(), window, cx) }))
-        };
-        let mut out = vec![
-            // Everything here copies in; only the header's 添加文件夹 uses a folder where it is.
-            item("import-md", "doc-md", crate::settings::tr("导入 Markdown 文件…", "Import Markdown Files…"), ImportKind::Markdown),
-            // 导入 and 添加文件夹 are easily taken for each other: this one says it copies
-            item("import-folder", "folder", crate::settings::tr("导入文件夹…", "Import Folder…"), ImportKind::Folder)
-                .description(crate::settings::tr("复制一份进来，原文件夹保持原样", "Copies it in; the original stays put")),
-            {
-                let parent = parent.clone();
-                crate::design::MenuItem::new("import-apps").icon("import").label(crate::settings::tr("从其他应用导入…", "Import from Another App…"))
-                    .on_click(cx.listener(move |w, _, window, cx| { w.create_menu = None; w.open_import_apps(parent.clone(), window, cx) }))
-            },
-            item("import-xml", "doc", crate::settings::tr("导入 DocxXML…", "Import DocxXML…"), ImportKind::DocxXml),
-        ];
-        out.push(item("import-csv", "table-import", crate::settings::tr("从 CSV 新建数据库…", "New Database from CSV…"), ImportKind::Csv));
-        out
+            let row = crate::design::MenuItem::new(id).icon(glyph).label(label);
+            match desc { Some(d) => row.description(d), None => row }.on_click(cx.listener(move |w, _, window, cx| w.run_import(pick, parent.clone(), window, cx)))
+        }).collect()
+    }
+
+    /// What a 导入 row does, into `parent` (from a click or the keyboard).
+    pub(crate) fn run_import(&mut self, pick: ImportPick, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_menu = None;
+        match pick { ImportPick::Kind(kind) => self.open_import_kind(kind, parent, window, cx), ImportPick::Apps => self.open_import_apps(parent, window, cx) }
     }
 
     /// 导入文件夹: pick a folder; it lands at the top of 我的文档 as a folder,
