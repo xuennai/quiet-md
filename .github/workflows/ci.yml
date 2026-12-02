@@ -139,6 +139,7 @@ jobs:
       platform: windows-x64
       checks: true
       package: true
+      profile: ${{ github.event_name == 'pull_request' && 'release' || 'dist' }}
 
   linux-build:
     name: Linux x64 checks
