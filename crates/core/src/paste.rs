@@ -425,6 +425,15 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                     flush(para, ctx, out);
                     let before = out.len();
                     container(n, &bctx, out);
+                    // Inline badge/button strips (`<p><img ...><img ...></p>`) use `alt`
+                    // as accessibility text, not as visible captions under each badge.
+                    if out[before..].iter().filter(|b| matches!(b.kind, BlockKind::Image { .. })).count() >= 2 {
+                        for b in &mut out[before..] {
+                            if let BlockKind::Image { caption, .. } = &mut b.kind {
+                                *caption = None;
+                            }
+                        }
+                    }
                     // Big text (a styled title) reads as a heading 1.
                     if font_px(&st).is_some_and(|px| px >= 20.) {
                         for b in &mut out[before..] {
@@ -2380,6 +2389,17 @@ mod tests {
         let rich = super::md_inline("**bold and *nested*** &amp; `code`");
         assert_eq!(rich.text, "bold and nested & code");
         assert!(rich.runs.iter().any(|r| r.marks.bold && r.marks.italic));
+    }
+
+    #[test]
+    fn markdown_html_badge_strip_drops_per_badge_captions() {
+        let off = super::Off { file: true, alt: true, ..Default::default() };
+        let blocks = super::markdown_to_blocks(
+            "<p align=\"center\">\n  <img src=\"https://img.shields.io/badge/a-1-blue\" alt=\"One\">\n  <img src=\"https://img.shields.io/badge/b-2-orange\" alt=\"Two\">\n</p>",
+            off,
+        );
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks.iter().all(|b| matches!(&b.kind, crate::model::BlockKind::Image { caption: None, .. })));
     }
 
     #[test]

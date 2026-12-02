@@ -783,6 +783,8 @@ fn geometry(width: Option<f32>, height: Option<f32>, crop: Option<[f32; 4]>, nat
         (Some(w), _, Some((nw, nh))) if w > 0. && nw > 0. => (w, w * (nh * frh) / (nw * frw)),
         (_, Some(h), Some((nw, nh))) if h > 0. && nh > 0. => (h * (nw * frw) / (nh * frh), h),
         (_, _, Some((nw, nh))) if nw > 0. && nh > 0. => (nw * frw, nh * frh),
+        (Some(w), _, None) if w > 0. => (w, (w * FALLBACK.1 / FALLBACK.0).max(MIN)),
+        (_, Some(h), None) if h > 0. => ((h * FALLBACK.0 / FALLBACK.1).max(MIN), h),
         _ => FALLBACK,
     };
     let dw = clampf(w, MIN, container.max(MIN));
@@ -838,7 +840,7 @@ fn error_el(w: f32, h: f32, missing: bool, blocked: bool, border: Hsla, retry: O
             })
     };
     let body = if missing {
-        (w > 58. && h > 58.).then(|| text(crate::settings::text("文件不存在")).into_any_element())
+        (w > 58. && h >= 36.).then(|| text(crate::settings::text("文件不存在")).into_any_element())
     } else if blocked && w > 220. && h > 58. {
         Some(text("").flex().child(crate::settings::tr("未自动下载网络图片，", "Web image not downloaded. ")).child(link(crate::settings::tr("点击加载", "Load"))).into_any_element())
     } else if w > 162. && h > 58. {
