@@ -334,6 +334,7 @@ fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "Save" => (1, "保存文档", "Save document"),
         "EditMode" => (1, "编辑模式", "Edit mode"),
         "ReadMode" => (1, "阅读模式", "Reading mode"),
+        "ToggleSource" => (1, "Markdown 源码视图", "Markdown source view"),
         "ToggleTypewriter" => (1, "打字机模式", "Typewriter mode"),
         "ZoomInText" => (1, "放大正文", "Zoom in"),
         "ZoomOutText" => (1, "缩小正文", "Zoom out"),

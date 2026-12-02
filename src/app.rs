@@ -255,6 +255,7 @@ pub fn bind_keys(cx: &mut App) {
         let _ = h.update(cx, |ws, _, cx| ws.set_pref(|p| p.appearance = to.into(), cx));
     }));
     crate::modes::bind_keys(cx);
+    crate::source_view::bind_keys(cx);
     crate::typewriter::bind_keys(cx);
     crate::zoom::bind_keys(cx);
     crate::focus::bind_keys(cx);
@@ -467,6 +468,8 @@ pub struct Workspace {
     pub doc_info: Option<DocInfo>,
     /// 版本历史 drawer, open for `HistoryView::id`.
     pub history: Option<crate::history::HistoryView>,
+    /// Markdown 源码视图 (`src/source_view.rs`), shown in place of `self.editor` when active.
+    pub source_view: Option<crate::source_view::SourceView>,
     /// A snapshot is on screen: the editor state to put back, and which one.
     pub preview: Option<crate::history::Preview>,
     /// 命名版本: the row's name being typed.
@@ -812,6 +815,7 @@ impl Workspace {
             doc_sub_bounds: Rc::new(Cell::new(None)),
             doc_info: None,
             history: None,
+            source_view: None,
             preview: None,
             version_rename: None,
             synced_note_generation: 0,
@@ -1086,6 +1090,7 @@ impl Workspace {
         // A snapshot is on screen: back to the live document before anything
         // else touches the editor.
         if self.history.is_some() { self.close_history(cx); }
+        if self.source_view.is_some() { self.close_source_view(true, Some(window), cx); }
         // 阅读位置: remember where the document being left was, before the
         // editor is swapped out.
         self.remember_scroll(cx);
@@ -1487,6 +1492,7 @@ impl Workspace {
     pub fn show_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.cancel_shortcut_recording(cx);
         self.close_history(cx);
+        if view != View::Doc && self.source_view.is_some() { self.close_source_view(true, None, cx); }
         // 阅读位置: leaving the document with ⌘H or 回收站 also counts.
         if view != View::Doc { self.remember_scroll(cx) }
         // 设置's 返回 goes back here. 回收站 sits in 设置's sidebar: going there and back keeps it.
@@ -1716,7 +1722,7 @@ impl Workspace {
     /// Edits here go first, as a save: one that finds the file changed refuses
     /// to write over it (保存失败: 重试, 另存副本, 重新载入), a document and a 画板 alike.
     fn refresh_external(&mut self, on_stack: Option<gpui::WindowId>, cx: &mut Context<Self>) -> bool {
-        if self.preview.is_some() || self.store.file_task_busy() || self.tree_writes_pending() || matches!(self.confirm, Some(Confirm::SaveFailed)) { return false }
+        if self.preview.is_some() || self.source_view.is_some() || self.store.file_task_busy() || self.tree_writes_pending() || matches!(self.confirm, Some(Confirm::SaveFailed)) { return false }
         let Some(id) = self.current.clone() else { return true };
         if !self.unsaved { self.follow_moved_links(cx); }
         if self.store.kind(&id) == crate::store::DocKind::Table { return true }
@@ -1755,7 +1761,7 @@ impl Workspace {
 
     /// All live views share the store's save baseline, so install the accepted
     /// revision in each of them before a sibling's pending autosave can run.
-    fn adopt_external(&mut self, id: &str, doc: crate::model::Document, cx: &mut Context<Self>) {
+    pub(crate) fn adopt_external(&mut self, id: &str, doc: crate::model::Document, cx: &mut Context<Self>) {
         let core = crate::editor::core::Core::new(doc);
         let install = |w: &mut Self, cx: &mut Context<Self>| {
             if let Some(p) = &mut w.preview { p.core = core.clone(); }
@@ -1786,6 +1792,7 @@ impl Workspace {
     /// the top bar shows the error.
     pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
         self.save_task = None;
+        if self.source_view.is_some() && !self.save_source_view(cx) { return false }
         // 数据库 write their own files; a cell still being edited goes in first (leaving the page drops its view)
         if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.commit_tables(cx)); }
         crate::table::flush_all(cx);
@@ -2227,6 +2234,18 @@ impl Workspace {
                             .tip_label(crate::shortcuts::keys(crate::settings::text("搜索(⌘ + J)")).into(), TipSide::Below)
                             .on_click(cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(FocusSearch), cx))),
                     )
+                    .when(self.can_source_view(cx) || self.source_view.is_some(), |d| {
+                        let on = self.source_view.is_some();
+                        d.child(
+                            seg("doc-source", "code")
+                                .selected(on)
+                                .tip(
+                                    if on { crate::settings::tr("返回预览", "Back to preview") } else { crate::settings::tr("Markdown 源码", "Markdown source") },
+                                    Some(crate::shortcuts::hint("workspace::ToggleSource", "⌘ + E")),
+                                )
+                                .on_click(cx.listener(|w, _, window, cx| w.toggle_source_view(window, cx))),
+                        )
+                    })
                     .when(self.current.is_some(), |d| {
                         d.child(
                             // No tooltip while its dropdown is open; the menu hangs
@@ -2352,6 +2371,7 @@ impl Render for Workspace {
                 .flex_col()
                 .child(if self.focus_mode.on() { self.focus_bar(cx) } else { self.top_bar(f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. }, cx).into_any_element() })
                 .children(self.render_history_banner(cx))
+                .children(self.render_source_banner(cx))
                 .child(
                     div()
                         .flex_1()
@@ -2363,7 +2383,7 @@ impl Render for Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .h_full()
-                                .children(self.editor.clone())
+                                .children(self.source_view.as_ref().map(|sv| sv.editor.clone()).or_else(|| self.editor.clone()))
                                 .children(self.editor.is_none().then(|| self.opening_placeholder(cx)).flatten()),
                         )
                         .children(self.render_shortcuts(cx)),
@@ -2400,7 +2420,8 @@ impl Render for Workspace {
             // margins, the backlinks): the page has them again, its caret where it was (VS Code's editor
             // group, clicked after the Explorer).
             .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| {
-                if w.view == View::Doc && w.sidebar_keys(window) && let Some(ed) = &w.editor { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
+                let active_ed = w.source_view.as_ref().map(|sv| &sv.editor).or(w.editor.as_ref());
+                if w.view == View::Doc && w.sidebar_keys(window) && let Some(ed) = active_ed { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
             }))
             // Files from the Finder dropped on a folder's page are imported there.
             .when(matches!(self.view, View::Default | View::Folder), |d| d
@@ -2420,7 +2441,8 @@ impl Render for Workspace {
             // the click that brings the window back (#59). Runs before the
             // root takes focus; anything inside that takes focus did so first.
             .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| {
-                if w.view == View::Doc && w.editor.as_ref().is_some_and(|e| e.read(cx).focus.is_focused(window)) { window.prevent_default(); }
+                let active_ed = w.source_view.as_ref().map(|sv| &sv.editor).or(w.editor.as_ref());
+                if w.view == View::Doc && active_ed.is_some_and(|e| e.read(cx).focus.is_focused(window)) { window.prevent_default(); }
             }))
             .relative()
             .size_full()
@@ -2462,6 +2484,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|w, _: &crate::modes::EditMode, window, cx| w.set_mode(false, window, cx)))
             .on_action(cx.listener(|w, _: &crate::modes::ReadMode, window, cx| w.set_mode(true, window, cx)))
+            .on_action(cx.listener(|w, _: &crate::source_view::ToggleSource, window, cx| w.toggle_source_view(window, cx)))
             .on_action(cx.listener(|w, _: &crate::typewriter::ToggleTypewriter, _, cx| w.set_typewriter(!crate::settings::typewriter(), true, cx)))
             .on_action(cx.listener(|w, _: &crate::zoom::ZoomInText, _, cx| w.zoom_text(Some(true), cx)))
             .on_action(cx.listener(|w, _: &crate::zoom::ZoomOutText, _, cx| w.zoom_text(Some(false), cx)))

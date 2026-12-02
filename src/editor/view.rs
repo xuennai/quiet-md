@@ -341,6 +341,8 @@ pub struct Editor {
     pub created: u64,
     /// 阅读模式 (`reading.rs`), and the document as it was when it began.
     pub read_only: bool,
+    /// Markdown 源码视图 (`source_view.rs`): single monospace code block, no page chrome.
+    pub source_mode: bool,
     /// A Markdown file: only what Markdown can hold is offered (no colors,
     /// alignment, callouts, columns, add-on blocks, icon or cover).
     pub markdown: bool,
@@ -573,6 +575,7 @@ impl Editor {
             modified,
             created: modified,
             read_only: false,
+            source_mode: false,
             markdown: false,
             board_file: false,
             ro_doc: None,
@@ -684,11 +687,32 @@ impl Editor {
     }
 
     /// Pointer edits to an independent target must not scroll to an old caret.
-    pub(super) fn changed_preserving_viewport(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn changed_preserving_viewport(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.changed_with_scroll(ScrollIntent::PreserveViewport, window, cx);
     }
 
     fn changed_with_scroll(&mut self, intent: ScrollIntent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.source_mode {
+            // Keep source mode locked to a single Markdown code block (never let Backspace
+            // degrade an empty block to text or let the caret escape to the hidden TITLE).
+            let wrap = self.core.doc.blocks.first().and_then(|b| match b.kind {
+                BlockKind::Code { wrap, .. } => Some(wrap),
+                _ => None,
+            }).unwrap_or(true);
+            if self.core.doc.blocks.is_empty() {
+                self.core.doc.blocks.push(Block::new(
+                    BlockKind::Code { lang: "Markdown".into(), caption: None, wrap, show_code: true },
+                    RichText::plain(""),
+                ));
+            } else if !matches!(self.core.doc.blocks[0].kind, BlockKind::Code { .. }) {
+                self.core.doc.blocks[0].kind = BlockKind::Code { lang: "Markdown".into(), caption: None, wrap, show_code: true };
+            }
+            if self.core.sel.head.block == TITLE || self.core.sel.anchor.block == TITLE {
+                let b0 = self.core.doc.blocks[0].id;
+                let len = self.core.doc.blocks[0].text.len();
+                self.core.sel = Selection::caret(Pos::new(b0, self.core.sel.head.offset.min(len)));
+            }
+        }
         let reveal = intent == ScrollIntent::RevealCaret;
         // `$x$` typed delimiters first turns into an equation once the caret leaves it.
         self.core.equation_on_leave();
@@ -2087,6 +2111,13 @@ impl Editor {
         if self.cropping() {
             self.save_crop(false, window, cx);
         }
+        if self.source_mode {
+            if let Some(b) = self.core.doc.blocks.first() {
+                self.core.sel = Selection { anchor: Pos::new(b.id, 0), head: Pos::new(b.id, b.text.len()) };
+                self.changed(window, cx);
+            }
+            return;
+        }
         self.slash = None;
         self.core.select_all();
         self.toolbar_hidden = false;
@@ -2179,6 +2210,7 @@ impl Editor {
     }
 
     fn paste(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let plain = plain || self.source_mode;
         if !self.guard(window, cx) {
             return;
         }

@@ -921,7 +921,65 @@ impl R<'_> {
         (el, rows_per_line)
     }
 
+    fn source_code_block(&self, b: &Block, lang: &str, wrap: bool) -> AnyElement {
+        let st = theme::style();
+        let (code_size, code_line) = (theme::doc_len(st.num("pre.size")), theme::doc_len(st.num("pre.line")));
+        let spec = TextSpec {
+            size: code_size,
+            line_height: code_line,
+            weight: FontWeight::NORMAL,
+            color: Theme::text(),
+            mono: true,
+            strike_all: false,
+            wrap,
+            letter_spacing: 0.,
+            dim_marks: false,
+            link_underline: false,
+            doc_font: true,
+            font: None,
+            italic: false,
+            font_runs: None,
+            metrics: None,
+            breaks: None,
+            shift: Point::default(),
+            caption_math: false,
+        };
+        let (el, rows_per_line) = self.code_text(b, lang, spec);
+        let digits = rows_per_line.len().max(1).to_string().len();
+        let gutter_w = (digits as f32 * 8. + 18.).max(40.);
+        div()
+            .relative()
+            .flex()
+            .pt(px(4.))
+            .pb(px(48.))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(gutter_w))
+                    .pr(px(12.))
+                    .mr(px(14.))
+                    .border_r_1()
+                    .border_color(Theme::line_divider())
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(12.))
+                    .line_height(px(code_line))
+                    .text_color(Theme::code_line_number())
+                    .children(
+                        rows_per_line
+                            .iter()
+                            .enumerate()
+                            .map(|(i, n)| div().h(px(code_line * *n as f32)).child(format!("{}", i + 1))),
+                    ),
+            )
+            .child(self.code_column(b.id, wrap, el, 12.))
+            .into_any_element()
+    }
+
     fn code_block(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<Editor>) -> AnyElement {
+        if self.ed.source_mode { return self.source_code_block(b, lang, wrap); }
         if crate::settings::feishu() { return self.code_block_feishu(b, lang, wrap, cx); }
 
         let id = b.id;
@@ -1463,6 +1521,7 @@ impl Editor {
         };
         let mut cover = None;
         let content = match item {
+            Item::Header if self.source_mode => div().h(px(12.)).into_any_element(),
             Item::Header => {
                 // The page title above the document body.
                 let mut spec = TextSpec::body();
@@ -1851,7 +1910,7 @@ impl Editor {
         self.code_rows = code_rows(&self.cache.borrow());
         // Sets the margins `sync_items` keys on.
         self.update_catalogue(window);
-        let catalogue = self.render_catalogue(window, cx);
+        let catalogue = if self.source_mode { None } else { self.render_catalogue(window, cx) };
         // Reads last frame's bar segments.
         self.table_autoscroll(window);
         self.block_autoscroll(window);

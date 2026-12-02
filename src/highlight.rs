@@ -564,16 +564,68 @@ fn diff(text: &str) -> Vec<Span> {
 fn markdown(text: &str) -> Vec<Span> {
     let mut out = vec![];
     let mut at = 0;
+    let mut in_fence = false;
     for line in text.split('\n') {
-        let r = at..at + line.len();
+        let end = at + line.len();
         let t = line.trim_start();
-        if t.starts_with('#') {
-            push(&mut out, r, Tok::Tag);
-        } else if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("> ") {
-            let lead = line.len() - t.len();
-            push(&mut out, at + lead..at + lead + 1, Tok::Title);
+        let lead = line.len() - t.len();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            push(&mut out, at..end, Tok::Comment);
+            in_fence = !in_fence;
+        } else if in_fence {
+            push(&mut out, at..end, Tok::String);
+        } else if t.starts_with('#') {
+            push(&mut out, at..end, Tok::Tag);
+        } else if ['-', '*', '_'].iter().any(|&ch| t.chars().all(|c| c == ch || c == ' ') && t.chars().filter(|&c| c == ch).count() >= 3) {
+            push(&mut out, at..end, Tok::Comment);
+        } else {
+            let mut cur = at + lead;
+            if let Some(after) = t.strip_prefix("> ") {
+                push(&mut out, cur..cur + 1, Tok::Title);
+                cur += 2;
+                if let Some(tag_end) = after.strip_prefix("[!").and_then(|s| s.find(']')) {
+                    push(&mut out, cur..cur + 2 + tag_end + 1, Tok::Keyword);
+                    cur += 2 + tag_end + 1;
+                }
+            } else if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") {
+                push(&mut out, cur..cur + 1, Tok::Title);
+                cur += 2;
+            } else {
+                let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+                if digits > 0 && t[digits..].starts_with(". ") {
+                    push(&mut out, cur..cur + digits + 1, Tok::Title);
+                    cur += digits + 2;
+                }
+            }
+            // Inline spans: HTML comments/tags, backtick code, and `(url)` in links/images.
+            let bytes = text.as_bytes();
+            let mut i = cur;
+            while i < end {
+                if text[i..end].starts_with("<!--") {
+                    let close = text[i + 4..end].find("-->").map_or(end, |k| i + 4 + k + 3);
+                    push(&mut out, i..close, Tok::Comment);
+                    i = close;
+                } else if bytes[i] == b'`' {
+                    let close = text[i + 1..end].find('`').map_or(end, |k| i + 1 + k + 1);
+                    push(&mut out, i..close, Tok::String);
+                    i = close;
+                } else if bytes[i] == b'<' && i + 1 < end && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'/') {
+                    let close = text[i + 1..end].find('>').map_or(end, |k| i + 1 + k + 1);
+                    push(&mut out, i..close, Tok::Tag);
+                    i = close;
+                } else if bytes[i] == b']' && i + 1 < end && bytes[i + 1] == b'(' {
+                    if let Some(k) = text[i + 2..end].find(')') {
+                        push(&mut out, i + 2..i + 2 + k, Tok::Attr);
+                        i = i + 2 + k + 1;
+                    } else {
+                        i += 1;
+                    }
+                } else {
+                    i += text[i..end].chars().next().map_or(1, char::len_utf8);
+                }
+            }
         }
-        at += line.len() + 1;
+        at = end + 1;
     }
     out
 }
@@ -629,5 +681,15 @@ mod tests {
     #[test]
     fn plain_is_uncoloured() {
         assert!(spans("Plain Text", "fn main() {}").is_empty());
+    }
+
+    #[test]
+    fn markdown_highlights_headings_tags_code_and_links() {
+        let k = kinds("Markdown", "# Title\n- See `code` and [link](https://example.com)\n<img src=\"a.png\">\n```rs\nlet x = 1;\n```");
+        assert!(k.iter().any(|(s, _)| s == "# Title"));
+        assert!(k.iter().any(|(s, _)| s == "`code`"));
+        assert!(k.iter().any(|(s, _)| s == "https://example.com"));
+        assert!(k.iter().any(|(s, _)| s == "<img src=\"a.png\">"));
+        assert!(k.iter().any(|(s, _)| s == "let x = 1;"));
     }
 }

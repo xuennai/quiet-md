@@ -65,6 +65,7 @@ mod on_top;
 mod focus;
 mod printing;
 mod search;
+mod source_view;
 mod siyuan;
 #[cfg(not(target_family = "wasm"))]
 mod selftest;
