@@ -824,7 +824,14 @@ fn loading_el() -> AnyElement {
 /// The error box: its content depends on the box size. A quiet fill in a
 /// hairline, crisp corners, 13pt secondary text and a link-coloured 点击重试.
 fn error_el(w: f32, h: f32, missing: bool, blocked: bool, border: Hsla, retry: Option<Rc<dyn Fn(&mut App)>>) -> AnyElement {
-    let text = |s: &'static str| div().text_size(px(13.)).line_height(px(24.)).my(px(4.)).child(s);
+    let compact = h < 40.;
+    let text = |s: &'static str| {
+        div()
+            .text_size(px(if compact { 12. } else { 13. }))
+            .line_height(px(if compact { 18. } else { 24. }))
+            .my(px(if compact { 0. } else { 4. }))
+            .child(s)
+    };
     let link = |s: &'static str| {
         let r = retry.clone();
         div()
@@ -843,9 +850,11 @@ fn error_el(w: f32, h: f32, missing: bool, blocked: bool, border: Hsla, retry: O
         (w > 58. && h >= 36.).then(|| text(crate::settings::text("文件不存在")).into_any_element())
     } else if blocked && w > 220. && h > 58. {
         Some(text("").flex().child(crate::settings::tr("未自动下载网络图片，", "Web image not downloaded. ")).child(link(crate::settings::tr("点击加载", "Load"))).into_any_element())
+    } else if blocked && w > 58. && h >= 24. {
+        Some(text("").child(link(crate::settings::tr("点击加载", "Load"))).into_any_element())
     } else if w > 162. && h > 58. {
         Some(text("").flex().child(crate::settings::text("加载失败，")).child(link(crate::settings::text("点击重试"))).into_any_element())
-    } else if w > 58. && h > 58. {
+    } else if w > 58. && h >= 24. {
         Some(text("").child(link(crate::settings::text("点击重试"))).into_any_element())
     } else {
         None

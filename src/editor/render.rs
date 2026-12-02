@@ -448,6 +448,43 @@ impl R<'_> {
         row
     }
 
+    /// GitHub / Obsidian alert (`> [!NOTE]` …): left accent bar and header row,
+    /// without the full rounded card used for native 高亮块.
+    fn md_alert(&self, b: &Block, md: &str, border: Option<&ColorName>, text_color: Option<&ColorName>, env: Env, cx: &mut Context<Editor>) -> AnyElement {
+        let (icon_name, hex, label) = md_alert_meta(md);
+        let accent = hex
+            .map(|h| crate::theme::lift(crate::theme::adapt(crate::theme::c(h)), 4.5))
+            .or_else(|| border.and_then(|c| theme::callout_border(&c.0)))
+            .unwrap_or_else(Theme::quote_bar);
+        let tc = text_color.and_then(|c| theme::text_color(&c.0)).or(env.color);
+        let id = b.id;
+        let menu_on = matches!(&self.ed.menu, Some(Menu::Block { block, .. }) | Some(Menu::Add { block, .. }) if *block == id);
+        let indent = 16.;
+        let bar = 3.5;
+        div()
+            .relative()
+            .pl(px(indent))
+            .py(px(4.))
+            .when(menu_on, |d| d.child(outer_ring(Theme::code_hover_ring())))
+            .child(div().absolute().left_0().top_0().bottom_0().w(px(bar)).rounded(px(1.)).bg(accent))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .mb(px(6.))
+                    .font_family(theme::body_font())
+                    .text_size(px(theme::body_size()))
+                    .line_height(px(theme::body_size() * 1.4))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(accent)
+                    .child(icon(icon_name, 16., accent))
+                    .child(label),
+            )
+            .child(self.blocks(&b.children, Env { color: tc, in_callout: true, width: env.width - indent, ..env }, cx))
+            .into_any_element()
+    }
+
     pub(super) fn block(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, cx: &mut Context<Editor>) -> AnyElement {
         if crate::settings::feishu() { return self.block_feishu(b, siblings, idx, env, cx); }
 
@@ -468,6 +505,9 @@ impl R<'_> {
                     .child(div().absolute().left_0().top_0().bottom_0().w(px(bar)).rounded(px((bar / 4.).min(1.))).bg(Theme::quote_bar()))
                     .child(self.blocks(&b.children, Env { quote: true, width: env.width - indent, ..env }, cx))
                     .into_any_element()
+            }
+            BlockKind::Callout { md: Some(md), border, text_color, .. } => {
+                self.md_alert(b, md, border.as_ref(), text_color.as_ref(), env, cx)
             }
             BlockKind::Callout { emoji, bg, border, text_color, .. } => {
                 let bgc = bg.as_ref().and_then(|c| theme::callout_bg(&c.0)).unwrap_or(theme::c(craft::O50));
@@ -2169,6 +2209,33 @@ impl Editor {
     }
 }
 
+/// Icon, GitHub Primer accent hex, and display title for a Markdown alert (`[!NOTE]` …).
+fn md_alert_meta(md: &str) -> (&'static str, Option<u32>, String) {
+    let raw = md.trim_end_matches(['+', '-']);
+    let lower = raw.to_ascii_lowercase();
+    let (icon_name, hex) = match lower.as_str() {
+        "note" | "info" | "todo" => ("info", Some(0x0969da)),
+        "tip" | "hint" | "success" | "check" | "done" => ("circle-check", Some(0x1a7f37)),
+        "important" | "abstract" | "summary" | "tldr" | "example" => ("info", Some(0x8250df)),
+        "warning" | "attention" => ("info", Some(0x9a6700)),
+        "question" | "help" | "faq" => ("circle-help", Some(0x9a6700)),
+        "caution" | "danger" | "error" | "failure" | "fail" | "missing" | "bug" => ("octagon-x", Some(0xcf222e)),
+        "quote" | "cite" => ("quote", None),
+        _ => ("info", Some(0x0969da)),
+    };
+    let mut label = String::with_capacity(raw.len());
+    for (i, ch) in raw.chars().enumerate() {
+        if i == 0 {
+            label.extend(ch.to_uppercase());
+        } else if ch == '-' {
+            label.push(' ');
+        } else {
+            label.extend(ch.to_lowercase());
+        }
+    }
+    (icon_name, hex, label)
+}
+
 /// A divider (`hr`) in the theme's line style and width, centred in `height`.
 fn divider(height: f32, color: Hsla) -> AnyElement {
     div()
@@ -2270,6 +2337,9 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
                     .child(div().absolute().left_0().top_0().bottom_0().w(px(bar)).rounded(px((bar / 2.).min(1.))).bg(Theme::quote_bar()))
                     .child(self.blocks(&b.children, Env { color: st.color("quote.color").or(env.color), quote: true, width: env.width - indent, ..env }, cx))
                     .into_any_element()
+            }
+            BlockKind::Callout { md: Some(md), border, text_color, .. } => {
+                self.md_alert(b, md, border.as_ref(), text_color.as_ref(), env, cx)
             }
             BlockKind::Callout { emoji, bg, border, text_color, .. } => {
                 // No colour of its own: the base's light orange, or the theme's.
