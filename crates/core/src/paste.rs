@@ -1530,13 +1530,13 @@ pub(crate) fn char_ref(s: &str) -> Option<(char, usize)> {
 }
 
 pub fn md_inline(s: &str) -> RichText {
-    // Keep Quiet's custom delimiters and the paste rules for HTML and images.
-    if s.contains(['~', '<', '【', '＊', '\n']) || s.contains("[^")
-        || s.contains("![") || s.contains("&#") || s.contains("://") || s.contains("www.")
+    // The compatibility reader still handles full-width markup and literal
+    // whitespace rules which differ from a CommonMark paragraph.
+    if s.contains(['【', '＊', '\n']) || s.contains("[^") || s.contains("&#")
     {
         return legacy_md_inline(s);
     }
-    if !s.contains(['*', '_', '`', '[', '\\', '&', '$']) {
+    if !s.contains(['*', '_', '`', '[', '\\', '&', '$', '~', '<']) && !s.contains("://") && !s.contains("www.") {
         return RichText::plain(s);
     }
     commonmark_inline(s).unwrap_or_else(|| legacy_md_inline(s))
@@ -1550,34 +1550,54 @@ fn commonmark_inline(s: &str) -> Option<RichText> {
     let tail = s.trim_end_matches([' ', '\t']);
     if leading >= tail.len() { return Some(RichText::plain(s)); }
     let source = format!("x {}", &tail[leading..]);
-    let mut events = Parser::new_ext(&source, Options::ENABLE_MATH | Options::ENABLE_WIKILINKS).into_offset_iter();
+    let options = Options::ENABLE_MATH | Options::ENABLE_WIKILINKS | Options::ENABLE_STRIKETHROUGH;
+    let mut events = Parser::new_ext(&source, options).into_offset_iter();
     if events.next()?.0 != Event::Start(Tag::Paragraph) { return None; }
-    let compatibility_links = s.contains('$') || s.contains("[[");
+    let compatibility_links = s.contains(['$', '~', '<']) || s.contains("[[") || s.contains("![")
+        || s.contains("://") || s.contains("www.");
     let mut out = RichText::plain(&s[..leading]);
     let mut stack = vec![Marks::default()];
-    let mut wiki = false;
+    let mut literal_end = None;
+    let mut underline = 0;
     for (event, range) in events {
-        if wiki {
-            if event == Event::End(TagEnd::Link) { wiki = false; }
+        if let Some((end, span_end)) = literal_end {
+            if event == Event::End(end) && range.end == span_end { literal_end = None; }
             continue;
         }
         let raw = &source[range.clone()];
-        let marks = stack.last()?.clone();
+        let mut marks = stack.last()?.clone();
+        marks.underline |= underline > 0;
         match event {
             Event::Start(Tag::Link { link_type: LinkType::WikiLink { .. }, .. }) => {
                 let inside = raw.strip_prefix("[[")?.strip_suffix("]]")?;
                 let label = wiki_label(inside)?;
                 out.push(label, Marks { link: Some(format!("quiet-wiki:{inside}")), ..marks });
-                wiki = true;
+                literal_end = Some((TagEnd::Link, range.end));
+            }
+            Event::Start(Tag::Image { dest_url, link_type, .. }) => {
+                if matches!(link_type, LinkType::WikiLink { .. }) || inline_link_allowed(&dest_url) {
+                    out.push(raw, marks);
+                    literal_end = Some((TagEnd::Image, range.end));
+                } else { return None; }
             }
             Event::Start(tag) => {
-                let mut m = marks;
+                let mut m = stack.last()?.clone();
                 match tag {
                     Tag::Emphasis => m.italic = true,
                     Tag::Strong => m.bold = true,
-                    Tag::Link { dest_url, .. } => {
-                        if compatibility_links && (raw.starts_with("[](")
-                            || !(link_ok(&dest_url) || relative_link(&dest_url) || dest_url.starts_with("www."))) {
+                    Tag::Strikethrough => {
+                        if raw.starts_with("~~") && raw.ends_with("~~") {
+                            m.strike = true;
+                        } else {
+                            let before = source.get(2..range.start)?.chars().next_back();
+                            let after = source[range.end..].chars().next();
+                            if !is_boundary(before) || !is_boundary(after) { return None; }
+                            m.underline = true;
+                        }
+                    }
+                    Tag::Link { dest_url, link_type, .. } => {
+                        if compatibility_links && (!matches!(link_type, LinkType::Inline)
+                            || raw.starts_with("[](") || !inline_link_allowed(&dest_url)) {
                             return None;
                         }
                         m.link = Some(dest_url.into_string());
@@ -1592,11 +1612,19 @@ fn commonmark_inline(s: &str) -> Option<RichText> {
                 // The prefix forces inline parsing and isn't part of the document.
                 let text = if range.start == 0 { text.strip_prefix("x ")? } else { &text };
                 // Keep the legacy behavior for math and Wiki delimiters the parser didn't recognize.
-                if raw.contains('$') || raw.contains("[[") {
+                if raw.contains(['$', '~']) || raw.contains("[[")
+                    || marks.link.is_none() && (text.contains("://") || text.contains("www.")) {
                     return None;
                 }
                 out.push(text, marks);
             }
+            Event::InlineHtml(tag) if ["<br>", "<br/>", "<br />"].iter().any(|br| tag.eq_ignore_ascii_case(br)) => out.push("\n", marks),
+            Event::InlineHtml(tag) if tag.as_ref() == "<u>" => {
+                find_u_close(&source[range.end..]).filter(|&end| end > 0)?;
+                underline += 1;
+            }
+            Event::InlineHtml(tag) if tag.as_ref() == "</u>" && underline > 0 => underline -= 1,
+            Event::InlineHtml(_) => return None,
             Event::InlineMath(_) | Event::DisplayMath(_) => {
                 let delim = if raw.starts_with("$$") { "$$" } else { "$" };
                 let inner = raw.strip_prefix(delim)?.strip_suffix(delim)?;
@@ -1620,11 +1648,13 @@ fn commonmark_inline(s: &str) -> Option<RichText> {
             _ => return None,
         }
     }
+    if underline != 0 || literal_end.is_some() { return None; }
     out.push(&s[tail.len()..], Marks::default());
     Some(out)
 }
 
 fn legacy_md_inline(s: &str) -> RichText {
+    let code = commonmark_code_spans(s);
     let mut out = RichText::default();
     let mut plain = String::new();
     let flush = |plain: &mut String, out: &mut RichText| {
@@ -1661,13 +1691,13 @@ fn legacy_md_inline(s: &str) -> RichText {
         if c == '`' {
             let n = rest.bytes().take_while(|&b| b == b'`').count();
             let delim = &rest[..n];
-            if let Some(end) = find_run(&rest[n..], delim, b'`') {
-                let inner = &rest[n..n + end];
+            if let Some(&end) = code.get(&i) {
+                let inner = &s[i + n..end - n];
                 let inner = if inner.len() > 2 && inner.starts_with(' ') && inner.ends_with(' ') { &inner[1..inner.len() - 1] } else { inner };
                 if !inner.is_empty() {
                     flush(&mut plain, &mut out);
                     out.push(inner, Marks { code: true, ..Marks::default() });
-                    i += n + end + n;
+                    i = end;
                     continue;
                 }
             }
@@ -1730,22 +1760,12 @@ fn legacy_md_inline(s: &str) -> RichText {
             i += used + 1;
             continue;
         }
-        if c == '[' {
-            let open = 0;
-            if let Some((label, url, used)) = link_at(&rest[open..]) {
-                flush(&mut plain, &mut out);
-                let mut t = md_inline(label);
-                if t.is_empty() {
-                    t = RichText::plain(url);
-                }
-                let len = t.len();
-                t.update_marks(0..len, |m| m.link = Some(url.to_string()));
-                out.append(&t);
-                i += open + used;
-                continue;
-            }
-        }
-        if c == '\u{3010}' && let Some((label, url, used)) = cjk_link_at(rest) {
+        let link = match c {
+            '[' => link_at(rest),
+            '【' => cjk_link_at(rest),
+            _ => None,
+        };
+        if let Some((label, url, used)) = link {
             flush(&mut plain, &mut out);
             let mut t = md_inline(label);
             if t.is_empty() {
@@ -1845,6 +1865,24 @@ fn legacy_md_inline(s: &str) -> RichText {
     out
 }
 
+fn inline_link_allowed(url: &str) -> bool {
+    link_ok(url) || relative_link(url) || url.starts_with("www.")
+}
+
+fn commonmark_code_spans(s: &str) -> rustc_hash::FxHashMap<usize, usize> {
+    use pulldown_cmark::{Event, Parser};
+    if !s.contains('`') { return Default::default(); }
+    let source = format!("x {s}");
+    Parser::new(&source).into_offset_iter().filter_map(|(event, span)| {
+        if matches!(event, Event::Code(_)) && span.start >= 2 {
+            let start = span.start - 2;
+            let end = span.end - 2;
+            let width = s[start..end].bytes().take_while(|&b| b == b'`').count();
+            (width != 0 && end - start > width * 2).then_some((start, end))
+        } else { None }
+    }).collect()
+}
+
 /// `[^id]` at the start of `s`: the id and the bytes used. An id is what
 /// Obsidian and GFM take: no spaces or brackets.
 pub fn footnote_ref(s: &str) -> Option<(&str, usize)> {
@@ -1862,6 +1900,7 @@ pub fn footnote_def(s: &str) -> Option<&str> {
 /// Offset of the `</u>` closing an opened `<u>`: nested pairs count, escapes
 /// and code spans are skipped (a tag inside code is text).
 fn find_u_close(s: &str) -> Option<usize> {
+    let code = commonmark_code_spans(s);
     let mut depth = 0;
     let mut i = 0;
     while i < s.len() {
@@ -1869,7 +1908,7 @@ fn find_u_close(s: &str) -> Option<usize> {
         if rest.starts_with('\\') && rest[1..].starts_with(|c: char| c.is_ascii_punctuation()) { i += 2; continue; }
         if rest.starts_with('`') {
             let n = rest.bytes().take_while(|&b| b == b'`').count();
-            i += find_run(&rest[n..], &rest[..n], b'`').map_or(n, |end| n + end + n);
+            i = code.get(&i).copied().unwrap_or(i + n);
             continue;
         }
         if rest.starts_with("<u>") { depth += 1; i += 3; continue; }
@@ -1943,7 +1982,7 @@ fn link_at(s: &str) -> Option<(&str, &str, usize)> {
     let end = inner.find(')')?;
     let target = inner[..end].trim();
     let url = if let Some(inner) = target.strip_prefix('<').and_then(|s| s.split_once('>')) { inner.0 } else { target.split_whitespace().next().unwrap_or("").trim_matches(['<', '>']) };
-    if url.is_empty() || !(link_ok(url) || relative_link(url) || url.starts_with("www.")) {
+    if !inline_link_allowed(url) {
         return None;
     }
     Some((&s[1..close], url, close + 1 + 1 + end + 1))
@@ -2146,6 +2185,15 @@ mod tests {
         assert_eq!(t.text, format!("use {} and the alias; tax($7$).", crate::editor::core::EQUATION));
         assert!(t.spans().any(|(_, m)| m.bold && m.inline.as_ref().and_then(|i| i.equation()) == Some("x / 2")));
         assert!(t.spans().any(|(r, m)| m.bold && m.link.as_deref() == Some("quiet-wiki:Page#Section|the alias") && &t.text[r] == "the alias"));
+    }
+
+    #[test]
+    fn commonmark_inline_keeps_quiet_markup_with_standard_links_and_code() {
+        let t = super::commonmark_inline("**<u>one</u> two** [link](https://x.y)<br>`<u>code</u>` ![[file.png]]").unwrap();
+        assert_eq!(t.text, "one two link\n<u>code</u> ![[file.png]]");
+        assert!(t.spans().any(|(r, m)| m.underline && m.bold && &t.text[r] == "one"));
+        assert!(t.spans().any(|(r, m)| !m.underline && m.bold && &t.text[r] == " two"));
+        assert!(t.spans().any(|(r, m)| m.code && !m.underline && &t.text[r] == "<u>code</u>"));
     }
 
     #[test]
