@@ -10,17 +10,20 @@ pub fn html_to_blocks(html: &str) -> Vec<Block> {
 }
 
 fn read_html(html: &str, off: Off) -> Vec<Block> {
-    let Ok(dom) = html5ever::parse_document(RcDom::default(), Default::default()).from_utf8().read_from(&mut html.as_bytes()) else {
-        return vec![];
-    };
-    let root = find(&dom.document, "body").unwrap_or_else(|| dom.document.clone());
+    let Some((dom, body)) = html_document_and_body(html) else { return vec![] };
     let mut out = vec![];
-    container(&root, &Ctx { file: off.file, alt: off.alt, ..Ctx::default() }, &mut out);
+    container(&body, &Ctx { file: off.file, alt: off.alt, ..Ctx::default() }, &mut out);
     // Markdown typed into another app's rich text still converts (inline).
     if !off.file && !has_class(&dom.document, "lark-doc") {
         reparse_markdown(&mut out);
     }
     out
+}
+
+pub(crate) fn html_document_and_body(html: &str) -> Option<(RcDom, Handle)> {
+    let dom = html5ever::parse_document(RcDom::default(), Default::default()).from_utf8().read_from(&mut html.as_bytes()).ok()?;
+    let body = find(&dom.document, "body").unwrap_or_else(|| dom.document.clone());
+    Some((dom, body))
 }
 
 fn has_class(n: &Handle, class: &str) -> bool {
@@ -1281,7 +1284,7 @@ fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)>
                             } else { needs_events |= !matches!(link_type, LinkType::Inline); }
                         }
                         Event::InlineMath(math) | Event::DisplayMath(math) => {
-                            let currency = raw.starts_with('$') && !raw.starts_with("$$") && math.starts_with(|c: char| c.is_ascii_digit()) && !is_numeric_math(math);
+                            let currency = raw.starts_with('$') && !raw.starts_with("$$") && numeric_currency(math);
                             event = if currency { Event::Text(raw.into()) } else {
                                 Event::InlineHtml(format!("<span data-quiet-math=\"{}\"></span>", crate::clip_html::esc(math)).into())
                             };
@@ -1502,6 +1505,15 @@ pub fn is_numeric_math(src: &str) -> bool {
     src.contains('\\') || src.contains('=') || src.contains('+') || src.contains('/') || src.contains("×") || src.contains("÷")
 }
 
+fn numeric_currency(src: &str) -> bool {
+    src.starts_with(|c: char| c.is_ascii_digit()) && !is_numeric_math(src)
+}
+
+fn wiki_label(inside: &str) -> Option<&str> {
+    let (target, label) = inside.split_once('|').unwrap_or((inside, inside));
+    (!target.trim().is_empty() && !label.is_empty()).then_some(label)
+}
+
 /// Inline Markdown: code spans, equations, links, bare URLs and the emphasis
 /// rules of the live shortcuts (`~x~` is underline), and paired `<u>…</u>`
 /// (how Markdown export writes underline; no other HTML). Paste turns escapes,
@@ -1518,47 +1530,92 @@ pub(crate) fn char_ref(s: &str) -> Option<(char, usize)> {
 }
 
 pub fn md_inline(s: &str) -> RichText {
-    // Quiet's inline objects, input-method punctuation, underline and bare
-    // URLs have their own syntax. They may occur inside a marked span.
-    if s.contains(['$', '~', '<', '【', '＊', '\n']) || s.contains("[[") || s.contains("[^")
+    // Keep Quiet's custom delimiters and the paste rules for HTML and images.
+    if s.contains(['~', '<', '【', '＊', '\n']) || s.contains("[^")
         || s.contains("![") || s.contains("&#") || s.contains("://") || s.contains("www.")
     {
         return legacy_md_inline(s);
     }
-    if !s.contains(['*', '_', '`', '[', '\\', '&']) { return RichText::plain(s); }
+    if !s.contains(['*', '_', '`', '[', '\\', '&', '$']) {
+        return RichText::plain(s);
+    }
     commonmark_inline(s).unwrap_or_else(|| legacy_md_inline(s))
 }
 
 fn commonmark_inline(s: &str) -> Option<RichText> {
-    use pulldown_cmark::{Event, Parser, Tag};
+    use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
     // Parse as inline content even when the text starts with a delimiter
     // with a different meaning at the beginning of a Markdown block.
     let leading = s.len() - s.trim_start_matches([' ', '\t']).len();
     let tail = s.trim_end_matches([' ', '\t']);
     if leading >= tail.len() { return Some(RichText::plain(s)); }
     let source = format!("x {}", &tail[leading..]);
-    let mut events = Parser::new(&source);
-    if events.next()? != Event::Start(Tag::Paragraph) { return None; }
-    let Event::Text(first) = events.next()? else { return None; };
+    let mut events = Parser::new_ext(&source, Options::ENABLE_MATH | Options::ENABLE_WIKILINKS).into_offset_iter();
+    if events.next()?.0 != Event::Start(Tag::Paragraph) { return None; }
+    let compatibility_links = s.contains('$') || s.contains("[[");
     let mut out = RichText::plain(&s[..leading]);
     let mut stack = vec![Marks::default()];
-    out.push(first.strip_prefix("x ")?, Marks::default());
-    for event in events {
+    let mut wiki = false;
+    for (event, range) in events {
+        if wiki {
+            if event == Event::End(TagEnd::Link) { wiki = false; }
+            continue;
+        }
+        let raw = &source[range.clone()];
         let marks = stack.last()?.clone();
         match event {
+            Event::Start(Tag::Link { link_type: LinkType::WikiLink { .. }, .. }) => {
+                let inside = raw.strip_prefix("[[")?.strip_suffix("]]")?;
+                let label = wiki_label(inside)?;
+                out.push(label, Marks { link: Some(format!("quiet-wiki:{inside}")), ..marks });
+                wiki = true;
+            }
             Event::Start(tag) => {
                 let mut m = marks;
                 match tag {
                     Tag::Emphasis => m.italic = true,
                     Tag::Strong => m.bold = true,
-                    Tag::Link { dest_url, .. } => m.link = Some(dest_url.into_string()),
+                    Tag::Link { dest_url, .. } => {
+                        if compatibility_links && (raw.starts_with("[](")
+                            || !(link_ok(&dest_url) || relative_link(&dest_url) || dest_url.starts_with("www."))) {
+                            return None;
+                        }
+                        m.link = Some(dest_url.into_string());
+                    }
                     _ => return None,
                 }
                 stack.push(m);
             }
-            Event::End(pulldown_cmark::TagEnd::Paragraph) => {}
+            Event::End(TagEnd::Paragraph) => {}
             Event::End(_) => { stack.pop(); }
-            Event::Text(text) => out.push(&text, marks),
+            Event::Text(text) => {
+                // The prefix forces inline parsing and isn't part of the document.
+                let text = if range.start == 0 { text.strip_prefix("x ")? } else { &text };
+                // Keep the legacy behavior for math and Wiki delimiters the parser didn't recognize.
+                if raw.contains('$') || raw.contains("[[") {
+                    return None;
+                }
+                out.push(text, marks);
+            }
+            Event::InlineMath(_) | Event::DisplayMath(_) => {
+                let delim = if raw.starts_with("$$") { "$$" } else { "$" };
+                let inner = raw.strip_prefix(delim)?.strip_suffix(delim)?;
+                let before = source[..range.start].chars().next_back();
+                let after = source[range.end..].chars().next();
+                if !math_boundary(before) || !math_boundary(after) || after == Some('$')
+                    || inner.starts_with([' ', '$']) || inner.trim().is_empty()
+                {
+                    return None;
+                }
+                if delim == "$" && numeric_currency(inner) {
+                    out.push(raw, marks);
+                } else {
+                    out.push(crate::editor::core::EQUATION, Marks {
+                        inline: Some(crate::docxml::to_inline(InlineKind::Equation(markdown_equation_source(inner)))),
+                        ..marks
+                    });
+                }
+            }
             Event::Code(text) => out.push(&text, Marks { code: true, ..marks }),
             _ => return None,
         }
@@ -1630,7 +1687,7 @@ fn legacy_md_inline(s: &str) -> RichText {
                 let inner = &body[..end];
                 let after = body[end + delim.len()..].chars().next();
                 // A lone number after `$` is money; operators make it math.
-                let digit = delim == "$" && inner.starts_with(|c: char| c.is_ascii_digit()) && !is_numeric_math(inner);
+                let digit = delim == "$" && numeric_currency(inner);
                 if digit || inner.trim().is_empty() || inner.starts_with(' ') || !math_boundary(after) || after == Some('$') {
                     continue;
                 }
@@ -1660,8 +1717,7 @@ fn legacy_md_inline(s: &str) -> RichText {
         }
         if c == '[' && prev != Some('!') && let Some((inside, _)) = rest.strip_prefix("[[").and_then(|s| s.split_once("]]"))
             && !inside.contains(['[', ']', '\n']) {
-            let (target, label) = inside.split_once('|').unwrap_or((inside, inside));
-            if !target.trim().is_empty() && !label.is_empty() {
+            if let Some(label) = wiki_label(inside) {
                 flush(&mut plain, &mut out);
                 out.push(label, Marks { link: Some(format!("quiet-wiki:{inside}")), ..Default::default() });
                 i += inside.len() + 4;
@@ -2082,6 +2138,14 @@ mod tests {
         let t = super::md_inline("Total: $x / 2$; tax($7$) not math, matrix $a \\\\ b$ is.");
         let equations: Vec<_> = t.spans().filter_map(|(_, m)| m.inline.as_ref().and_then(|i| i.equation().map(str::to_string))).collect();
         assert_eq!(equations, vec!["x / 2", "a \\\\ b"]);
+    }
+
+    #[test]
+    fn commonmark_inline_handles_math_wiki_and_standard_marks_together() {
+        let t = super::commonmark_inline("**use $x / 2$ and [[Page#Section|the alias]]**; tax($7$).").unwrap();
+        assert_eq!(t.text, format!("use {} and the alias; tax($7$).", crate::editor::core::EQUATION));
+        assert!(t.spans().any(|(_, m)| m.bold && m.inline.as_ref().and_then(|i| i.equation()) == Some("x / 2")));
+        assert!(t.spans().any(|(r, m)| m.bold && m.link.as_deref() == Some("quiet-wiki:Page#Section|the alias") && &t.text[r] == "the alias"));
     }
 
     #[test]
