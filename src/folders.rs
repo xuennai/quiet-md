@@ -35,13 +35,7 @@ impl Workspace {
         };
         match made {
             Ok(id) => {
-                self.search_open = false;
-                self.doc_info = None;
-                self.entries.set(self.store.list());
-                self.sort();
-                if let Some(p) = &parent { self.expanded.insert(p.clone()); }
-                self.search.update(cx, |s, cx| s.set_text("", cx));
-                self.open(&id, window, cx);
+                self.open_created(&id, parent.as_deref(), window, cx);
                 if let Some(ed) = &self.editor { { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); } }
             }
             Err(e) => self.status = crate::app::SaveStatus::Failed(crate::localized_format!("新建失败：{}", "Could not create document: {}", crate::settings::diagnostic(&e.to_string()))),
@@ -58,15 +52,7 @@ impl Workspace {
         if !self.save_before(cx, move |w, window, cx| w.create_board(p.clone(), window, cx)) { return; }
         let file_before = self.store.track_file_changes();
         match self.store.create_board_in(crate::settings::text("未命名画板"), &crate::whiteboard::Board::default(), parent.as_deref()) {
-            Ok(id) => {
-                self.search_open = false;
-                self.doc_info = None;
-                self.entries.set(self.store.list());
-                self.sort();
-                if let Some(p) = &parent { self.expanded.insert(p.clone()); }
-                self.search.update(cx, |s, cx| s.set_text("", cx));
-                self.open(&id, window, cx);
-            }
+            Ok(id) => self.open_created(&id, parent.as_deref(), window, cx),
             Err(e) => self.status = crate::app::SaveStatus::Failed(crate::localized_format!("新建失败：{}", "Could not create document: {}", crate::settings::diagnostic(&e.to_string()))),
         }
         self.remember_files(file_before, tr("新建画板", "New board"));
@@ -80,19 +66,21 @@ impl Workspace {
         if !self.save_before(cx, move |w, window, cx| w.create_table(p.clone(), window, cx)) { return; }
         let file_before = self.store.track_file_changes();
         match self.store.create_table_in(crate::settings::text("未命名数据库"), &crate::table::blank_base(), parent.as_deref()) {
-            Ok(id) => {
-                self.search_open = false;
-                self.doc_info = None;
-                self.entries.set(self.store.list());
-                self.sort();
-                if let Some(p) = &parent { self.expanded.insert(p.clone()); }
-                self.search.update(cx, |s, cx| s.set_text("", cx));
-                self.open(&id, window, cx);
-            }
+            Ok(id) => self.open_created(&id, parent.as_deref(), window, cx),
             Err(e) => self.status = crate::app::SaveStatus::Failed(crate::localized_format!("新建失败：{}", "Could not create document: {}", crate::settings::diagnostic(&e.to_string()))),
         }
         self.remember_files(file_before, tr("新建数据库", "New database"));
         cx.notify();
+    }
+
+    fn open_created(&mut self, id: &str, parent: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = false;
+        self.doc_info = None;
+        self.entries.set(self.store.list());
+        self.sort();
+        if let Some(p) = parent { self.expanded.insert(p.to_owned()); }
+        self.search.update(cx, |s, cx| s.set_text("", cx));
+        self.open(id, window, cx);
     }
 
     pub(crate) fn creation_parent(&self) -> Option<String> {

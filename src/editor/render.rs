@@ -803,6 +803,26 @@ impl R<'_> {
             .into_any_element()
     }
 
+    fn code_text(&self, b: &Block, lang: &str, spec: TextSpec) -> (RichTextElement, Vec<usize>) {
+        // Line numbers follow the wrapped rows of the last layout.
+        let rows_per_line: Vec<usize> = {
+            let hard = b.text.text.split('\n').count();
+            let mut v = vec![1; hard];
+            if spec.wrap && let Some(rows) = self.ed.code_rows.get(&b.id) {
+                for (n, r) in v.iter_mut().zip(rows) {
+                    *n = (*r).max(1);
+                }
+            }
+            v
+        };
+        let mut el = self.text_el(b.id, &b.text, spec, Align::Left, None);
+        if lang != "Plain Text" {
+            let lang = lang.to_string();
+            el.highlight = Some(Box::new(move |t| crate::highlight::spans(&lang, t)));
+        }
+        (el, rows_per_line)
+    }
+
     fn code_block(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<Editor>) -> AnyElement {
         if crate::settings::feishu() { return self.code_block_feishu(b, lang, wrap, cx); }
 
@@ -832,23 +852,8 @@ impl R<'_> {
             shift: Point::default(),
             caption_math: false,
         };
-        // Line numbers follow the wrapped rows of the last layout.
-        let rows_per_line: Vec<usize> = {
-            let hard = b.text.text.split('\n').count();
-            let mut v = vec![1; hard];
-            if wrap && let Some(rows) = self.ed.code_rows.get(&id) {
-                for (n, r) in v.iter_mut().zip(rows) {
-                    *n = (*r).max(1);
-                }
-            }
-            v
-        };
         let text = b.text.text.clone();
-        let mut el = self.text_el(id, &b.text, spec, Align::Left, None);
-        if lang != "Plain Text" {
-            let lang = lang.to_string();
-            el.highlight = Some(Box::new(move |t| crate::highlight::spans(&lang, t)));
-        }
+        let (el, rows_per_line) = self.code_text(b, lang, spec);
         // Header: fold triangle, caption at x 29, then the toolbar (22 tall,
         // right-aligned), revealed on hover / while editing.
         let editing = self.focused && self.ed.core.sel.head.block == id;
@@ -2454,23 +2459,8 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
             shift: Point::default(),
             caption_math: false,
         };
-        // Line numbers follow the wrapped rows of the last layout.
-        let rows_per_line: Vec<usize> = {
-            let hard = b.text.text.split('\n').count();
-            let mut v = vec![1; hard];
-            if wrap && let Some(rows) = self.ed.code_rows.get(&id) {
-                for (n, r) in v.iter_mut().zip(rows) {
-                    *n = (*r).max(1);
-                }
-            }
-            v
-        };
         let text = b.text.text.clone();
-        let mut el = self.text_el(id, &b.text, spec, Align::Left, None);
-        if lang != "Plain Text" {
-            let lang = lang.to_string();
-            el.highlight = Some(Box::new(move |t| crate::highlight::spans(&lang, t)));
-        }
+        let (el, rows_per_line) = self.code_text(b, lang, spec);
         // Header: fold triangle, caption at x 29, then the toolbar (22 tall,
         // right-aligned), revealed on hover / while editing.
         let editing = self.focused && self.ed.core.sel.head.block == id;

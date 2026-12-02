@@ -797,16 +797,16 @@ fn table(n: &Handle, ctx: &Ctx) -> Option<Block> {
 /// Parses Markdown into blocks with the same rules as the live shortcuts plus
 /// fences, nesting by indentation, pipe tables, images and links.
 pub fn markdown_to_blocks(text: &str, off: Off) -> Vec<Block> {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
+    let text = normalize_markdown_lines(text);
+    let lines = markdown_lines(&text);
     md_blocks(&lines, off, None)
 }
 
 /// `markdown_to_blocks`, and the lines (`[start, end)` of `text` split at
 /// `\n`, CRs removed) each top-level block was read from.
 pub fn markdown_to_blocks_with_lines(text: &str, off: Off) -> (Vec<Block>, Vec<(usize, usize)>) {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
+    let text = normalize_markdown_lines(text);
+    let lines = markdown_lines(&text);
     let mut spans = vec![];
     let blocks = md_blocks(&lines, off, Some(&mut spans));
     (blocks, spans)
@@ -815,8 +815,8 @@ pub fn markdown_to_blocks_with_lines(text: &str, off: Off) -> (Vec<Block>, Vec<(
 /// Inline rules only (pasting into a non-empty block): one block per line,
 /// except a display equation, which becomes its own block.
 pub fn markdown_inline_lines(text: &str) -> Vec<Block> {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
+    let text = normalize_markdown_lines(text);
+    let lines = markdown_lines(&text);
     let mut out = vec![];
     let mut i = 0;
     while i < lines.len() {
@@ -834,19 +834,27 @@ pub fn markdown_inline_lines(text: &str) -> Vec<Block> {
     out
 }
 
+fn normalize_markdown_lines(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n").into() } else { text.into() }
+}
+
+fn markdown_lines(text: &str) -> Vec<&str> {
+    text.trim_end_matches('\n').split('\n').collect()
+}
+
 pub fn has_math(text: &str) -> bool {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
+    let text = normalize_markdown_lines(text);
+    let lines = markdown_lines(&text);
     let mut in_fence = None;
     for (i, line) in lines.iter().enumerate() {
-        if let Some((open, n, _)) = in_fence {
-            if let Some((close, n2, rest)) = fence(line) && close == open && n2 >= n && rest.is_empty() {
+        if let Some((open, n)) = in_fence {
+            if closes_fence(line, open, n) {
                 in_fence = None;
             }
             continue;
         }
         if let Some((open, n, _)) = fence(line) {
-            in_fence = Some((open, n, ""));
+            in_fence = Some((open, n));
             continue;
         }
         let math = (line.trim_start().starts_with("$$") && display_math(&lines[i..]).is_some())
@@ -972,6 +980,10 @@ fn fence(line: &str) -> Option<(char, usize, &str)> {
     (n >= 3).then(|| (c, n, t[n..].trim()))
 }
 
+fn closes_fence(line: &str, marker: char, width: usize) -> bool {
+    fence(line).is_some_and(|(c, n, rest)| c == marker && n >= width && rest.is_empty())
+}
+
 fn display_math(lines: &[&str]) -> Option<(Block, usize)> {
     let first = lines.first()?.trim();
     if !first.starts_with("$$") {
@@ -1068,11 +1080,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             let mut code = vec![];
             let mut j = i + 1;
             while j < lines.len() {
-                if let Some((c2, n2, rest)) = fence(lines[j])
-                    && c2 == fc
-                    && n2 >= n
-                    && rest.is_empty()
-                {
+                if closes_fence(lines[j], fc, n) {
                     break;
                 }
                 code.push(dedent(lines[j], ind));
