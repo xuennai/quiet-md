@@ -252,8 +252,10 @@ impl R<'_> {
         let bm = core.in_block_mode() || self.ghost;
         let sel = core.sel;
         spec.link_underline = !bm && self.focused && sel.head.block == id;
-        let selection = if bm || sel.is_collapsed() { None } else { core.range_in(id, &self.units) };
-        let caret_here = !bm && core.cell_sel.is_none() && sel.head.block == id && sel.is_collapsed();
+        // Vim's Visual covers the character under the caret, and the caret stays shown in it.
+        let visual = !bm && self.ed.vim_in_visual();
+        let selection = if bm { None } else if visual { self.ed.vim_visual_range_in(id, &self.units) } else if sel.is_collapsed() { None } else { core.range_in(id, &self.units) };
+        let caret_here = !bm && core.cell_sel.is_none() && sel.head.block == id && (sel.is_collapsed() || visual);
         RichTextElement {
             id,
             text: text.clone(),
@@ -268,6 +270,8 @@ impl R<'_> {
             marked: self.ed.marked.as_ref().filter(|(b, _)| *b == id && !self.ghost).map(|(_, r)| r.clone()),
             cache: self.cache.clone(),
             show_caret: caret_here && self.focused && self.ed.caret_visible && !self.ed.read_only,
+            block_caret: !self.ghost && self.ed.vim_block_caret(),
+            line_select: visual && self.ed.vim.is_visual_line(),
             highlight: None,
             found: if self.ghost { vec![] } else { self.ed.find_hits(id) },
             eq_counter: self.eqnos.get(&id).copied().unwrap_or(0),
@@ -826,6 +830,7 @@ impl R<'_> {
             metrics: None,
             breaks: None,
             shift: Point::default(),
+            caption_math: false,
         };
         // Line numbers follow the wrapped rows of the last layout.
         let rows_per_line: Vec<usize> = {
@@ -1749,6 +1754,14 @@ impl Editor {
         let file_line = self.file_drop_line();
         let pointer_hidden = self.pointer_hidden;
         let read_only = self.read_only;
+        let takes_text = !read_only && self.vim_accepts_text();
+        let ime_off = focused && self.vim_wants_ime_off();
+        let vim_keys = !read_only && !takes_text;
+        let vim_corner = (focused && !self.history_drawer && self.vim_enabled()).then(|| {
+            div().absolute().bottom(px(12.)).right(px(34.)).flex().flex_col().items_end().gap(px(6.))
+                .children(self.render_which_key()).children(self.render_vim_badge())
+        });
+        let flash = self.render_flash_overlay(cx);
         let origin = self.content_origin.clone();
         let pane0 = self.pane_size();
         let link_rects = self.pointer_rects();
@@ -1758,9 +1771,10 @@ impl Editor {
                 link_rects.into_iter().map(|r| window.insert_hitbox(r, HitboxBehavior::Normal)).collect::<Vec<_>>()
             },
             move |bounds, link_hitboxes, window, cx| {
-                if !read_only {
+                if takes_text {
                     window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
                 }
+                window.set_ime_active(!(ime_off && window.is_window_active()));
                 // ⌘-wheel (Ctrl off the Mac) and a pinch over the note zoom its text, as ⌘+ / ⌘−
                 // do, and never scroll it: a notch or `WHEEL_STEP` points of a trackpad, `PINCH_STEP`
                 // of a pinch is one step (a board or a 数据库 in front keeps its own).
@@ -1941,14 +1955,14 @@ impl Editor {
         .size_full();
 
         let root = div()
-            .key_context(if read_only { "EditorRO" } else { "Editor" })
-            .when(read_only, |d| {
-                d.on_key_down(cx.listener(|ed, ev: &KeyDownEvent, window, cx| {
-                    if ed.focus.is_focused(window) {
-                        ed.read_only_key(ev, cx);
-                    }
-                }))
-            })
+            .key_context(if read_only { "EditorRO" } else if vim_keys { "EditorVim" } else { "Editor" })
+            .on_key_down(cx.listener(|ed, ev: &KeyDownEvent, window, cx| {
+                if ed.read_only {
+                    if ed.focus.is_focused(window) { ed.read_only_key(ev, cx); }
+                } else {
+                    ed.handle_vim_key(ev, window, cx);
+                }
+            }))
             .track_focus(&self.focus)
             .size_full()
             .relative()
@@ -1993,6 +2007,8 @@ impl Editor {
             .children(table_overlay)
             .children(block_overlay)
             .children(image_layer)
+            .children(flash)
+            .children(if zoom_badge.is_some() { None } else { vim_corner })
             .children(zoom_badge)
             .children(marquee)
             .children(find_box)
@@ -2436,6 +2452,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
             metrics: None,
             breaks: None,
             shift: Point::default(),
+            caption_math: false,
         };
         // Line numbers follow the wrapped rows of the last layout.
         let rows_per_line: Vec<usize> = {

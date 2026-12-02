@@ -1658,6 +1658,9 @@ unsafe fn ns_url_to_path(url: *mut AnyObject) -> Result<PathBuf> {
 unsafe extern "C" {
     pub(super) fn TISCopyCurrentKeyboardLayoutInputSource() -> *mut AnyObject;
     pub(super) fn TISCopyCurrentKeyboardInputSource() -> *mut AnyObject;
+    // quiet.md: switch to an ASCII source outside a modal editor's insert mode, and back (set_ime_active).
+    pub(super) fn TISCopyCurrentASCIICapableKeyboardInputSource() -> *mut AnyObject;
+    pub(super) fn TISSelectInputSource(inputSource: *mut AnyObject) -> i32;
     pub(super) fn TISGetInputSourceProperty(
         inputSource: *mut AnyObject,
         propertyKey: *const c_void,

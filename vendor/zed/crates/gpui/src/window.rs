@@ -7191,6 +7191,11 @@ impl Window {
         self.platform_window.toggle_simple_fullscreen();
     }
 
+    /// quiet.md: whether the system input method may compose in this window (`PlatformWindow::set_ime_active`).
+    pub fn set_ime_active(&self, active: bool) {
+        self.platform_window.set_ime_active(active);
+    }
+
     /// Updates the IME panel position suggestions for languages like japanese, chinese.
     pub fn invalidate_character_coordinates(&self) {
         self.on_next_frame(|window, cx| {

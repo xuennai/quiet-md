@@ -285,7 +285,7 @@ impl Editor {
         self.item_of(id).unwrap_or(0)
     }
 
-    fn set_cat_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_cat_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
         self.cat_pinned = pinned;
         cx.emit(EditorEvent::Catalogue(pinned));
         cx.notify();

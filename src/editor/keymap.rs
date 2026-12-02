@@ -76,13 +76,19 @@ actions!(
         AlignRight,
         MoveBlockUp,
         MoveBlockDown,
+        VimCtrlR,
+        VimCtrlD,
+        VimCtrlU,
+        VimCtrlO,
+        VimCtrlI,
     ]
 );
 
 pub fn bind_keys(cx: &mut App) {
     // Moving, selecting and copying also work in 阅读模式 ("EditorRO"),
     // which binds nothing that edits.
-    for c in [Some("Editor"), Some("EditorRO")] {
+    // So do they outside Vim's Insert ("EditorVim"), where letters are commands.
+    for c in [Some("Editor"), Some("EditorRO"), Some("EditorVim")] {
         cx.bind_keys([
             KeyBinding::new("left", MoveLeft, c),
             KeyBinding::new("right", MoveRight, c),
@@ -176,6 +182,20 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-r", AlignRight, c),
         KeyBinding::new("ctrl-shift-up", MoveBlockUp, c),
         KeyBinding::new("ctrl-shift-down", MoveBlockDown, c),
+    ]);
+    // Vim's Ctrl keys, bound so that the window's own (Ctrl+O 打开 off the Mac, Ctrl+[ 后退) don't
+    // take them first; `shortcuts::pc_binding` leaves them as written.
+    let v = Some("EditorVim");
+    cx.bind_keys([
+        KeyBinding::new("cmd-z", Undo, v),
+        KeyBinding::new("cmd-shift-z", Redo, v),
+        KeyBinding::new("cmd-y", Redo, v),
+        KeyBinding::new("ctrl-[", Escape, v),
+        KeyBinding::new("ctrl-r", VimCtrlR, v),
+        KeyBinding::new("ctrl-d", VimCtrlD, v),
+        KeyBinding::new("ctrl-u", VimCtrlU, v),
+        KeyBinding::new("ctrl-o", VimCtrlO, v),
+        KeyBinding::new("ctrl-i", VimCtrlI, v),
     ]);
     // PC clipboard keys (Ctrl+Insert after `shortcuts::pc_binding`).
     #[cfg(not(target_os = "macos"))]

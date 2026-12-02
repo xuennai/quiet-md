@@ -1,6 +1,6 @@
 use crate::{
-    BoolExt, MacDisplay, MetalFrames, NSRange, NSStringExt, TISCopyCurrentKeyboardInputSource,
-    TISGetInputSourceProperty, WindowFrameSource, events::platform_input_from_native,
+    BoolExt, MacDisplay, MetalFrames, NSRange, NSStringExt, TISCopyCurrentASCIICapableKeyboardInputSource,
+    TISCopyCurrentKeyboardInputSource, TISGetInputSourceProperty, TISSelectInputSource, WindowFrameSource, events::platform_input_from_native,
     kTISPropertyInputSourceIsASCIICapable, kTISPropertyInputSourceType, kTISTypeKeyboardInputMode,
     ns_string, renderer,
 };
@@ -2294,6 +2294,48 @@ impl PlatformWindow for MacWindow {
                 "cached_visible": state.cursor_visible.load(Ordering::Relaxed),
             },
         })
+    }
+
+    fn set_ime_active(&self, active: bool) {
+        // quiet.md: the input source is the whole system's, so one window at a time holds it: the one
+        // that turned the input method off, with the source to give back (null when it was already
+        // an ASCII one). Another window's `true` (each window calls every frame) leaves it alone.
+        static HELD: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+        let view = self.0.lock().native_view.as_ptr() as usize;
+        let mut held = HELD.lock();
+        unsafe {
+            if !active {
+                if let Some((owner, _)) = held.as_mut() {
+                    *owner = view;
+                    return;
+                }
+                let input_context: *mut AnyObject = msg_send![view as *mut AnyObject, inputContext];
+                if !input_context.is_null() {
+                    let _: () = msg_send![input_context, discardMarkedText];
+                }
+                let mut saved = 0;
+                if is_ime_input_source_active() {
+                    let current = TISCopyCurrentKeyboardInputSource();
+                    let ascii = TISCopyCurrentASCIICapableKeyboardInputSource();
+                    if !ascii.is_null() {
+                        TISSelectInputSource(ascii);
+                        CFRelease(ascii as CFTypeRef);
+                        saved = current as usize;
+                    } else if !current.is_null() {
+                        CFRelease(current as CFTypeRef);
+                    }
+                }
+                *held = Some((view, saved));
+            } else if let Some((owner, saved)) = *held
+                && owner == view
+            {
+                *held = None;
+                if saved != 0 {
+                    TISSelectInputSource(saved as *mut AnyObject);
+                    CFRelease(saved as CFTypeRef);
+                }
+            }
+        }
     }
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {
