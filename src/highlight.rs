@@ -24,8 +24,71 @@ enum Tok {
     Attr,
 }
 
-/// The theme's `.token.*` colours (the light code palette by default).
+thread_local! {
+    /// When true (Markdown source view), code & HTML lexers use the VS Code Dark+ / Light+ palette.
+    static VSCODE_PALETTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn rgb_hex(v: u32) -> Hsla {
+    gpui::rgb(v).into()
+}
+
+fn vscode_tok_color(t: Tok) -> Hsla {
+    let dark = crate::theme::dark();
+    rgb_hex(match (dark, t) {
+        (true, Tok::Comment) => 0x6a9955,
+        (true, Tok::Keyword | Tok::Literal | Tok::Tag) => 0x569cd6,
+        (true, Tok::String) => 0xce9178,
+        (true, Tok::Number) => 0xb5cea8,
+        (true, Tok::BuiltIn | Tok::Title) => 0xdcdcaa,
+        (true, Tok::Type) => 0x4ec9b0,
+        (true, Tok::Attr) => 0x9cdcfe,
+        (false, Tok::Comment) => 0x008000,
+        (false, Tok::Keyword | Tok::Literal) => 0x0000ff,
+        (false, Tok::Tag) => 0x800000,
+        (false, Tok::String) => 0xa31515,
+        (false, Tok::Number) => 0x098658,
+        (false, Tok::BuiltIn | Tok::Title) => 0x795e26,
+        (false, Tok::Type) => 0x267f99,
+        (false, Tok::Attr) => 0xe50000,
+    })
+}
+
+fn vscode_md_style(t: fdl_core::markdown::MdToken) -> (Hsla, bool) {
+    use fdl_core::markdown::MdToken::*;
+    let dark = crate::theme::dark();
+    let (hex, italic) = match (dark, t) {
+        (true, Heading | Bold) => (0x569cd6, false),
+        (true, Italic) => (0x9cdcfe, true),
+        (true, Strike | Fence | Punct | Rule | TablePipe | FrontMatterPunct) => (0x808080, false),
+        (true, InlineCode | FrontMatterValue) => (0xce9178, false),
+        (true, FenceLang | LinkText | Footnote) => (0x4ec9b0, false),
+        (true, Quote) => (0x6a9955, true),
+        (true, Alert) => (0xc586c0, false),
+        (true, ListMarker) => (0x6796e6, false),
+        (true, LinkUrl | FrontMatterKey) => (0x9cdcfe, false),
+        (true, Math) => (0xdcdcaa, false),
+        (false, Heading | Fence) => (0x800000, false),
+        (false, Bold) => (0x000080, false),
+        (false, Italic) => (0x001080, true),
+        (false, Strike | Punct | Rule | TablePipe | FrontMatterPunct) => (0x6e7781, false),
+        (false, InlineCode | FrontMatterValue) => (0xa31515, false),
+        (false, FenceLang | Footnote) => (0x267f99, false),
+        (false, Quote) => (0x008000, true),
+        (false, Alert) => (0xaf00db, false),
+        (false, ListMarker | LinkText | FrontMatterKey) => (0x0451a5, false),
+        (false, LinkUrl) => (0x0000ff, false),
+        (false, Math) => (0x795e26, false),
+    };
+    (rgb_hex(hex), italic)
+}
+
+/// The theme's `.token.*` colours (the light code palette by default), or VS Code Dark+ / Light+
+/// while colouring Markdown source and its embedded HTML / fenced code blocks.
 fn color(t: Tok) -> Hsla {
+    if VSCODE_PALETTE.with(|p| p.get()) {
+        return vscode_tok_color(t);
+    }
     let key = match t {
         Tok::Comment => "syntax.comment",
         Tok::Keyword => "syntax.keyword",
@@ -562,71 +625,41 @@ fn diff(text: &str) -> Vec<Span> {
 }
 
 fn markdown(text: &str) -> Vec<Span> {
+    use fdl_core::markdown::MdHighlight;
+
+    let prev = VSCODE_PALETTE.with(|p| p.replace(true));
     let mut out = vec![];
-    let mut at = 0;
-    let mut in_fence = false;
-    for line in text.split('\n') {
-        let end = at + line.len();
-        let t = line.trim_start();
-        let lead = line.len() - t.len();
-        if t.starts_with("```") || t.starts_with("~~~") {
-            push(&mut out, at..end, Tok::Comment);
-            in_fence = !in_fence;
-        } else if in_fence {
-            push(&mut out, at..end, Tok::String);
-        } else if t.starts_with('#') {
-            push(&mut out, at..end, Tok::Tag);
-        } else if ['-', '*', '_'].iter().any(|&ch| t.chars().all(|c| c == ch || c == ' ') && t.chars().filter(|&c| c == ch).count() >= 3) {
-            push(&mut out, at..end, Tok::Comment);
-        } else {
-            let mut cur = at + lead;
-            if let Some(after) = t.strip_prefix("> ") {
-                push(&mut out, cur..cur + 1, Tok::Title);
-                cur += 2;
-                if let Some(tag_end) = after.strip_prefix("[!").and_then(|s| s.find(']')) {
-                    push(&mut out, cur..cur + 2 + tag_end + 1, Tok::Keyword);
-                    cur += 2 + tag_end + 1;
-                }
-            } else if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") {
-                push(&mut out, cur..cur + 1, Tok::Title);
-                cur += 2;
-            } else {
-                let digits = t.bytes().take_while(u8::is_ascii_digit).count();
-                if digits > 0 && t[digits..].starts_with(". ") {
-                    push(&mut out, cur..cur + digits + 1, Tok::Title);
-                    cur += digits + 2;
+    for item in fdl_core::markdown::highlight_spans(text) {
+        match item {
+            MdHighlight::Token(r, tok) => {
+                if r.start < r.end {
+                    let (col, italic) = vscode_md_style(tok);
+                    out.push((r, col, italic));
                 }
             }
-            // Inline spans: HTML comments/tags, backtick code, and `(url)` in links/images.
-            let bytes = text.as_bytes();
-            let mut i = cur;
-            while i < end {
-                if text[i..end].starts_with("<!--") {
-                    let close = text[i + 4..end].find("-->").map_or(end, |k| i + 4 + k + 3);
-                    push(&mut out, i..close, Tok::Comment);
-                    i = close;
-                } else if bytes[i] == b'`' {
-                    let close = text[i + 1..end].find('`').map_or(end, |k| i + 1 + k + 1);
-                    push(&mut out, i..close, Tok::String);
-                    i = close;
-                } else if bytes[i] == b'<' && i + 1 < end && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'/') {
-                    let close = text[i + 1..end].find('>').map_or(end, |k| i + 1 + k + 1);
-                    push(&mut out, i..close, Tok::Tag);
-                    i = close;
-                } else if bytes[i] == b']' && i + 1 < end && bytes[i + 1] == b'(' {
-                    if let Some(k) = text[i + 2..end].find(')') {
-                        push(&mut out, i + 2..i + 2 + k, Tok::Attr);
-                        i = i + 2 + k + 1;
-                    } else {
-                        i += 1;
+            MdHighlight::Html(r) => {
+                if r.start < r.end {
+                    for (sub, col, it) in markup(&text[r.clone()]) {
+                        out.push((r.start + sub.start..r.start + sub.end, col, it));
                     }
-                } else {
-                    i += text[i..end].chars().next().map_or(1, char::len_utf8);
+                }
+            }
+            MdHighlight::CodeBlock { range, lang } => {
+                if range.start < range.end {
+                    let resolved = fdl_core::lang::resolve(&lang);
+                    if resolved != "Markdown" && resolved != "Plain Text" {
+                        for (sub, col, it) in spans(resolved, &text[range.clone()]) {
+                            out.push((range.start + sub.start..range.start + sub.end, col, it));
+                        }
+                    } else {
+                        let (col, italic) = vscode_md_style(fdl_core::markdown::MdToken::InlineCode);
+                        out.push((range, col, italic));
+                    }
                 }
             }
         }
-        at = end + 1;
     }
+    VSCODE_PALETTE.with(|p| p.set(prev));
     out
 }
 
@@ -685,11 +718,17 @@ mod tests {
 
     #[test]
     fn markdown_highlights_headings_tags_code_and_links() {
-        let k = kinds("Markdown", "# Title\n- See `code` and [link](https://example.com)\n<img src=\"a.png\">\n```rs\nlet x = 1;\n```");
-        assert!(k.iter().any(|(s, _)| s == "# Title"));
-        assert!(k.iter().any(|(s, _)| s == "`code`"));
-        assert!(k.iter().any(|(s, _)| s == "https://example.com"));
-        assert!(k.iter().any(|(s, _)| s == "<img src=\"a.png\">"));
-        assert!(k.iter().any(|(s, _)| s == "let x = 1;"));
+        let src = "---\ntitle: Demo\n---\n# Title\n- See **bold**, `code` and [link](https://example.com)\n> [!NOTE]\n> quoted\n\n<img src=\"a.png\">\n\n```rust\nlet x = 1;\n```\n";
+        let k = kinds("Markdown", src);
+        assert!(k.iter().any(|(s, _)| s == "title"), "{k:?}");
+        assert!(k.iter().any(|(s, _)| s == "# Title"), "{k:?}");
+        assert!(k.iter().any(|(s, _)| s == "bold"), "{k:?}");
+        assert!(k.iter().any(|(s, _)| s == "`code`"), "{k:?}");
+        assert!(k.iter().any(|(s, _)| s == "https://example.com"), "{k:?}");
+        assert!(k.iter().any(|(s, _)| s == "[!NOTE]"), "{k:?}");
+        assert!(k.iter().any(|(s, _)| s == "img"), "{k:?}");
+        assert!(k.iter().any(|(s, _)| s == "src"), "{k:?}");
+        assert!(k.iter().any(|(s, _)| s == "let"), "{k:?}");
+        assert!(k.iter().any(|(s, _)| s == "1"), "{k:?}");
     }
 }

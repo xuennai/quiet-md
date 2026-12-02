@@ -2413,7 +2413,13 @@ impl Render for Workspace {
         // surface beside it; a faint shade along the plane's left edge parts
         // the two (no gutter, radius or border).
         // A document sits on its theme's page colour.
-        let page = if self.view == View::Doc { crate::editor_theme::Theme::bg_body() } else { Theme::bg_body() };
+        let page = if self.view == View::Doc && self.source_view.is_some() {
+            gpui::rgb(if crate::theme::dark() { 0x1e1e1e } else { 0xffffff }).into()
+        } else if self.view == View::Doc {
+            crate::editor_theme::Theme::bg_body()
+        } else {
+            Theme::bg_body()
+        };
         // The first listing still running, or fading out (`loading`): its layer over the page.
         crate::loading::drawn(cx);
         let load = crate::loading::phase(cx);

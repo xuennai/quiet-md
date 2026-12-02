@@ -927,11 +927,16 @@ impl R<'_> {
         let code_size = (theme::doc_len(st.num("pre.size")) * zoom).clamp(7., 64.);
         let code_line = (theme::doc_len(st.num("pre.line")) * zoom).clamp(11., 96.);
         let gutter_font = (12. * zoom).clamp(8., 28.);
+        let (fg, gutter_fg): (Hsla, Hsla) = if crate::theme::dark() {
+            (gpui::rgb(0xd4d4d4).into(), gpui::rgb(0x858585).into())
+        } else {
+            (gpui::rgb(0x1f1f1f).into(), gpui::rgb(0x6e7681).into())
+        };
         let spec = TextSpec {
             size: code_size,
             line_height: code_line,
             weight: FontWeight::NORMAL,
-            color: Theme::text(),
+            color: fg,
             mono: true,
             strike_all: false,
             wrap,
@@ -969,7 +974,7 @@ impl R<'_> {
                     .font_family(theme::MONO_FONT)
                     .text_size(px(gutter_font))
                     .line_height(px(code_line))
-                    .text_color(Theme::code_line_number())
+                    .text_color(gutter_fg)
                     .children(
                         rows_per_line
                             .iter()

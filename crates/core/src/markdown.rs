@@ -1667,6 +1667,345 @@ fn lost_in(bs: &[Block], cell: bool, out: &mut std::collections::BTreeSet<Loss>)
     }
 }
 
+/// Semantic token categories emitted by [`highlight_spans`] for Markdown source view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MdToken {
+    Heading,
+    Bold,
+    Italic,
+    Strike,
+    InlineCode,
+    Fence,
+    FenceLang,
+    Quote,
+    Alert,
+    ListMarker,
+    LinkText,
+    LinkUrl,
+    Punct,
+    Rule,
+    Math,
+    Footnote,
+    FrontMatterKey,
+    FrontMatterValue,
+    FrontMatterPunct,
+    TablePipe,
+}
+
+/// A highlighted span inside raw Markdown source text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MdHighlight {
+    Token(std::ops::Range<usize>, MdToken),
+    Html(std::ops::Range<usize>),
+    CodeBlock { range: std::ops::Range<usize>, lang: String },
+}
+
+/// Tokenize raw Markdown into ordered highlight spans using CommonMark + GFM (`pulldown-cmark`).
+/// Inner/specific spans come before outer container spans so the first matching span wins.
+pub fn highlight_spans(text: &str) -> Vec<MdHighlight> {
+    use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag};
+
+    let mut inner: Vec<MdHighlight> = vec![];
+    let mut mid: Vec<MdHighlight> = vec![];
+    let mut outer: Vec<MdHighlight> = vec![];
+    let mut code_ranges: Vec<std::ops::Range<usize>> = vec![];
+
+    let push_tok = |dst: &mut Vec<MdHighlight>, r: std::ops::Range<usize>, t: MdToken| {
+        if r.start < r.end && r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end) {
+            dst.push(MdHighlight::Token(r, t));
+        }
+    };
+
+    // 1. YAML front matter (`--- ... ---`)
+    let (front, body) = front_matter(text);
+    let base = front.len();
+    if !front.is_empty() {
+        let mut at = 0;
+        for line in front.split('\n') {
+            let end = (at + line.len()).min(front.len());
+            let clean = line.trim_end_matches('\r');
+            let clean_end = at + clean.len();
+            let t = clean.trim_start();
+            let lead = clean.len() - t.len();
+            if t == "---" || t == "..." {
+                push_tok(&mut inner, at + lead..clean_end, MdToken::FrontMatterPunct);
+            } else if t.starts_with('#') {
+                push_tok(&mut inner, at + lead..clean_end, MdToken::Quote);
+            } else if let Some(rest) = t.strip_prefix("- ") {
+                push_tok(&mut inner, at + lead..at + lead + 1, MdToken::FrontMatterPunct);
+                let val_start = clean_end - rest.len();
+                push_tok(&mut inner, val_start..clean_end, MdToken::FrontMatterValue);
+            } else if let Some(colon) = t.find(':') {
+                let key_start = at + lead;
+                let colon_at = key_start + colon;
+                push_tok(&mut inner, key_start..colon_at, MdToken::FrontMatterKey);
+                push_tok(&mut inner, colon_at..colon_at + 1, MdToken::FrontMatterPunct);
+                let val = t[colon + 1..].trim_start();
+                if !val.is_empty() {
+                    let val_start = clean_end - val.len();
+                    push_tok(&mut inner, val_start..clean_end, MdToken::FrontMatterValue);
+                }
+            }
+            at = end + 1;
+            if at > front.len() { break; }
+        }
+    }
+
+    // 2. CommonMark + GFM AST via pulldown-cmark
+    let opts = Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_MATH
+        | Options::ENABLE_WIKILINKS;
+    for (event, rel) in Parser::new_ext(body, opts).into_offset_iter() {
+        let r = (base + rel.start)..(base + rel.end).min(text.len());
+        if r.start >= r.end || !text.is_char_boundary(r.start) || !text.is_char_boundary(r.end) {
+            continue;
+        }
+        let slice = &text[r.clone()];
+        match event {
+            Event::Start(Tag::Heading { .. }) => {
+                let end = r.start + slice.trim_end_matches(['\r', '\n']).len();
+                push_tok(&mut outer, r.start..end, MdToken::Heading);
+            }
+            Event::Start(Tag::CodeBlock(kind)) => {
+                code_ranges.push(r.clone());
+                match kind {
+                    CodeBlockKind::Fenced(info) => {
+                        let first_nl = slice.find('\n').unwrap_or(slice.len());
+                        let open_line = slice[..first_nl].trim_end_matches('\r');
+                        let open_lead = open_line.len() - open_line.trim_start().len();
+                        let open_t = &open_line[open_lead..];
+                        let fence_ch = open_t.chars().next().unwrap_or('`');
+                        let fence_len = open_t.chars().take_while(|&c| c == fence_ch).count();
+                        let fence_end = r.start + open_lead + fence_len;
+                        push_tok(&mut inner, r.start + open_lead..fence_end, MdToken::Fence);
+                        let lang_raw = info.split_whitespace().next().unwrap_or("");
+                        if !lang_raw.is_empty()
+                            && let Some(rel_lang) = open_line[open_lead + fence_len..].find(lang_raw)
+                        {
+                            let ls = fence_end + rel_lang;
+                            push_tok(&mut inner, ls..ls + lang_raw.len(), MdToken::FenceLang);
+                        }
+                        if first_nl < slice.len() {
+                            let body_start = r.start + first_nl + 1;
+                            let trimmed_end = slice.trim_end_matches(['\r', '\n']);
+                            let last_nl = trimmed_end.rfind('\n').map(|k| k + 1).unwrap_or(0);
+                            let last_line = trimmed_end[last_nl..].trim();
+                            let has_close = last_nl > first_nl
+                                && last_line.len() >= fence_len
+                                && last_line.chars().all(|c| c == fence_ch);
+                            let body_end = if has_close {
+                                push_tok(&mut inner, r.start + last_nl..r.start + trimmed_end.len(), MdToken::Fence);
+                                r.start + last_nl
+                            } else {
+                                r.end
+                            };
+                            if body_start < body_end {
+                                if lang_raw.is_empty() {
+                                    push_tok(&mut inner, body_start..body_end, MdToken::InlineCode);
+                                } else {
+                                    inner.push(MdHighlight::CodeBlock { range: body_start..body_end, lang: lang_raw.to_string() });
+                                }
+                            }
+                        }
+                    }
+                    CodeBlockKind::Indented => {
+                        push_tok(&mut inner, r.clone(), MdToken::InlineCode);
+                    }
+                }
+            }
+            Event::Html(_) | Event::InlineHtml(_) => {
+                inner.push(MdHighlight::Html(r));
+            }
+            Event::Code(_) => {
+                push_tok(&mut inner, r, MdToken::InlineCode);
+            }
+            Event::Start(Tag::Strong) => {
+                let d = if (slice.starts_with("**") && slice.ends_with("**")) || (slice.starts_with("__") && slice.ends_with("__")) { 2 } else { 0 };
+                if d > 0 && r.end - r.start > d * 2 {
+                    push_tok(&mut inner, r.start..r.start + d, MdToken::Punct);
+                    push_tok(&mut inner, r.end - d..r.end, MdToken::Punct);
+                    push_tok(&mut mid, r.start + d..r.end - d, MdToken::Bold);
+                } else {
+                    push_tok(&mut mid, r, MdToken::Bold);
+                }
+            }
+            Event::Start(Tag::Emphasis) => {
+                let d = if (slice.starts_with('*') && slice.ends_with('*')) || (slice.starts_with('_') && slice.ends_with('_')) { 1 } else { 0 };
+                if d > 0 && r.end - r.start > d * 2 {
+                    push_tok(&mut inner, r.start..r.start + d, MdToken::Punct);
+                    push_tok(&mut inner, r.end - d..r.end, MdToken::Punct);
+                    push_tok(&mut mid, r.start + d..r.end - d, MdToken::Italic);
+                } else {
+                    push_tok(&mut mid, r, MdToken::Italic);
+                }
+            }
+            Event::Start(Tag::Strikethrough) => {
+                let d = if slice.starts_with("~~") && slice.ends_with("~~") { 2 } else if slice.starts_with('~') && slice.ends_with('~') { 1 } else { 0 };
+                if d > 0 && r.end - r.start > d * 2 {
+                    push_tok(&mut inner, r.start..r.start + d, MdToken::Punct);
+                    push_tok(&mut inner, r.end - d..r.end, MdToken::Punct);
+                    push_tok(&mut mid, r.start + d..r.end - d, MdToken::Strike);
+                } else {
+                    push_tok(&mut mid, r, MdToken::Strike);
+                }
+            }
+            Event::Start(Tag::Link { link_type, .. }) | Event::Start(Tag::Image { link_type, .. }) => {
+                match link_type {
+                    LinkType::Autolink | LinkType::Email => {
+                        if slice.starts_with('<') && slice.ends_with('>') && r.end - r.start > 2 {
+                            push_tok(&mut inner, r.start..r.start + 1, MdToken::Punct);
+                            push_tok(&mut inner, r.start + 1..r.end - 1, MdToken::LinkUrl);
+                            push_tok(&mut inner, r.end - 1..r.end, MdToken::Punct);
+                        } else {
+                            push_tok(&mut inner, r, MdToken::LinkUrl);
+                        }
+                    }
+                    LinkType::WikiLink { .. } => {
+                        let bang = usize::from(slice.starts_with('!'));
+                        if slice[bang..].starts_with("[[") && slice.ends_with("]]") && r.end - r.start > bang + 4 {
+                            push_tok(&mut inner, r.start..r.start + bang + 2, MdToken::Punct);
+                            push_tok(&mut inner, r.end - 2..r.end, MdToken::Punct);
+                            let inside = &slice[bang + 2..slice.len() - 2];
+                            if let Some(bar) = inside.find('|') {
+                                push_tok(&mut mid, r.start + bang + 2..r.start + bang + 2 + bar, MdToken::LinkUrl);
+                                push_tok(&mut inner, r.start + bang + 2 + bar..r.start + bang + 2 + bar + 1, MdToken::Punct);
+                                push_tok(&mut mid, r.start + bang + 2 + bar + 1..r.end - 2, MdToken::LinkText);
+                            } else {
+                                push_tok(&mut mid, r.start + bang + 2..r.end - 2, MdToken::LinkText);
+                            }
+                        }
+                    }
+                    _ => {
+                        let bang = usize::from(slice.starts_with('!'));
+                        if slice[bang..].starts_with('[') {
+                            if let Some(mid_sep) = slice.rfind("](") && slice.ends_with(')') {
+                                push_tok(&mut inner, r.start..r.start + bang + 1, MdToken::Punct);
+                                push_tok(&mut mid, r.start + bang + 1..r.start + mid_sep, MdToken::LinkText);
+                                push_tok(&mut inner, r.start + mid_sep..r.start + mid_sep + 2, MdToken::Punct);
+                                push_tok(&mut inner, r.start + mid_sep + 2..r.end - 1, MdToken::LinkUrl);
+                                push_tok(&mut inner, r.end - 1..r.end, MdToken::Punct);
+                            } else if let Some(mid_sep) = slice.rfind("][") && slice.ends_with(']') {
+                                push_tok(&mut inner, r.start..r.start + bang + 1, MdToken::Punct);
+                                push_tok(&mut mid, r.start + bang + 1..r.start + mid_sep, MdToken::LinkText);
+                                push_tok(&mut inner, r.start + mid_sep..r.start + mid_sep + 2, MdToken::Punct);
+                                push_tok(&mut inner, r.start + mid_sep + 2..r.end - 1, MdToken::LinkUrl);
+                                push_tok(&mut inner, r.end - 1..r.end, MdToken::Punct);
+                            } else {
+                                push_tok(&mut mid, r, MdToken::LinkText);
+                            }
+                        }
+                    }
+                }
+            }
+            Event::Start(Tag::BlockQuote(_)) => {
+                push_tok(&mut outer, r.clone(), MdToken::Quote);
+                let mut at = r.start;
+                for line in slice.split('\n') {
+                    let clean = line.trim_end_matches('\r');
+                    let t = clean.trim_start();
+                    let lead = clean.len() - t.len();
+                    if let Some(after_gt) = t.strip_prefix('>') {
+                        push_tok(&mut inner, at + lead..at + lead + 1, MdToken::Punct);
+                        let after = after_gt.trim_start();
+                        let gap = after_gt.len() - after.len();
+                        if let Some(rest) = after.strip_prefix("[!")
+                            && let Some(close) = rest.find(']')
+                        {
+                            let s = at + lead + 1 + gap;
+                            push_tok(&mut inner, s..s + 2 + close + 1, MdToken::Alert);
+                        }
+                    }
+                    at += line.len() + 1;
+                }
+            }
+            Event::Start(Tag::Item) => {
+                let first_line = slice.split('\n').next().unwrap_or("");
+                let t = first_line.trim_start();
+                let lead = first_line.len() - t.len();
+                let marker_len = if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") {
+                    1
+                } else {
+                    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+                    if digits > 0 && (t[digits..].starts_with(". ") || t[digits..].starts_with(") ")) {
+                        digits + 1
+                    } else {
+                        0
+                    }
+                };
+                if marker_len > 0 {
+                    push_tok(&mut inner, r.start + lead..r.start + lead + marker_len, MdToken::ListMarker);
+                }
+            }
+            Event::TaskListMarker(_) => {
+                push_tok(&mut inner, r, MdToken::ListMarker);
+            }
+            Event::Rule => {
+                push_tok(&mut inner, r, MdToken::Rule);
+            }
+            Event::InlineMath(_) | Event::DisplayMath(_) => {
+                push_tok(&mut inner, r, MdToken::Math);
+            }
+            Event::FootnoteReference(_) | Event::Start(Tag::FootnoteDefinition(_)) => {
+                push_tok(&mut inner, r, MdToken::Footnote);
+            }
+            Event::Start(Tag::Table(_)) => {
+                let mut at = r.start;
+                for (li, line) in slice.split('\n').enumerate() {
+                    let clean = line.trim_end_matches('\r');
+                    if li == 1 && clean.contains('-') && clean.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t')) {
+                        push_tok(&mut inner, at..at + clean.len(), MdToken::TablePipe);
+                    } else {
+                        for (k, ch) in clean.char_indices() {
+                            if ch == '|' {
+                                push_tok(&mut inner, at + k..at + k + 1, MdToken::TablePipe);
+                            }
+                        }
+                    }
+                    at += line.len() + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // 3. Reference link definitions (`[label]: url`) not emitted as AST events by pulldown-cmark.
+    let mut at = base;
+    for line in body.split('\n') {
+        let clean = line.trim_end_matches('\r');
+        let line_end = (at + clean.len()).min(text.len());
+        if !code_ranges.iter().any(|cr| cr.start <= at && at < cr.end) {
+            let t = clean.trim_start();
+            let lead = clean.len() - t.len();
+            if let Some(after_open) = t.strip_prefix('[')
+                && !after_open.starts_with('^')
+                && let Some(sep) = after_open.find("]:")
+                && sep > 0
+            {
+                let s = at + lead;
+                let close = s + 1 + sep;
+                let rest = t[1 + sep + 2..].trim_start();
+                if !rest.is_empty() {
+                    push_tok(&mut inner, s..s + 1, MdToken::Punct);
+                    push_tok(&mut inner, s + 1..close, MdToken::LinkText);
+                    push_tok(&mut inner, close..close + 2, MdToken::Punct);
+                    let url_start = line_end - rest.len();
+                    let url_len = rest.split_whitespace().next().map_or(rest.len(), str::len);
+                    push_tok(&mut inner, url_start..url_start + url_len, MdToken::LinkUrl);
+                }
+            }
+        }
+        at += line.len() + 1;
+        if at >= text.len() { break; }
+    }
+
+    inner.extend(mid);
+    inner.extend(outer);
+    inner
+}
+
 #[cfg(test)]
 mod tests {
     /// What a page holds, as typed: an empty paragraph, a row of them, one of
