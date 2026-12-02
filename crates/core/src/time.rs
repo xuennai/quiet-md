@@ -101,13 +101,36 @@ pub fn parse_date(s: &str) -> Option<u64> {
     u64::try_from(t.as_second() + i64::from(sec == 60)).ok()
 }
 
+/// Strict `YYYY-MM-DD` (1–2 digit month/day), validated against the calendar.
+pub fn parse_ymd(s: &str) -> Option<(i64, u32, u32)> {
+    let mut p = s.split('-');
+    let (y, m, d) = (p.next()?, p.next()?, p.next()?);
+    if p.next().is_some()
+        || y.len() != 4
+        || m.is_empty()
+        || d.is_empty()
+        || m.len() > 2
+        || d.len() > 2
+        || !y.as_bytes().iter().chain(m.as_bytes()).chain(d.as_bytes()).all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let (y, m, d): (i64, u32, u32) = (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);
+    ((1..=12).contains(&m) && (1..=days_in_month(y, m)).contains(&d)).then_some((y, m, d))
+}
+
 pub fn days_in_month(y: i64, m: u32) -> u32 {
     Date::new(y.clamp(-9999, 9999) as i16, m.clamp(1, 12) as i8, 1).unwrap().days_in_month() as u32
 }
 
+/// 0 = Monday … 6 = Sunday, of a day number since 1970-01-01.
+pub fn weekday_of_days(days: i64) -> u32 {
+    (days + 3).rem_euclid(7) as u32
+}
+
 /// 0 = Monday … 6 = Sunday.
 pub fn weekday(y: i64, m: u32, d: u32) -> u32 {
-    (days_from_civil(y, m, d) + 3).rem_euclid(7) as u32
+    weekday_of_days(days_from_civil(y, m, d))
 }
 
 /// Wall-clock unix milliseconds.

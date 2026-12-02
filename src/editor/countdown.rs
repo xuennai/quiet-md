@@ -75,9 +75,7 @@ fn rim_hover() -> Hsla {
 pub(super) use crate::time::from_days;
 
 fn parse_date(s: &str) -> Option<(i64, u32, u32)> {
-    let mut it = s.split('-').map(|p| p.parse::<i64>().ok());
-    let (y, m, d) = (it.next()??, it.next()??, it.next()??);
-    ((1..=12).contains(&m) && d >= 1 && d <= crate::time::days_in_month(y, m as u32) as i64).then_some((y, m as u32, d as u32))
+    crate::time::parse_ymd(s)
 }
 
 fn parse_time(s: &str) -> Option<(u32, u32)> {

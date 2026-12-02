@@ -248,24 +248,11 @@ fn inline_ctx(n: &Handle, t: &str, st: &[(String, String)], ctx: &Ctx) -> Ctx {
     c
 }
 
-/// `#rgb`, `#rrggbb`, `rgb(…)` / `rgba(…)` → (r, g, b, alpha).
+/// `#rgb`, `#rrggbb`, `rgb(…)` / `rgba(…)`, CSS named colors → (r, g, b, alpha).
 fn parse_color(v: &str) -> Option<(u8, u8, u8, f32)> {
     let v = v.trim().trim_end_matches("!important").trim();
-    if let Some(h) = v.strip_prefix('#') {
-        let x = |s: &str| u8::from_str_radix(s, 16).ok();
-        return match h.len() {
-            3 => {
-                let d: Vec<u8> = h.chars().map(|c| x(&c.to_string()).map(|n| n * 17)).collect::<Option<_>>()?;
-                Some((d[0], d[1], d[2], 1.))
-            }
-            6 => Some((x(&h[0..2])?, x(&h[2..4])?, x(&h[4..6])?, 1.)),
-            _ => None,
-        };
-    }
-    let inner = v.strip_prefix("rgba(").or_else(|| v.strip_prefix("rgb("))?.strip_suffix(')')?;
-    let parts: Vec<&str> = inner.split([',', ' ', '/']).filter(|p| !p.is_empty()).collect();
-    let n = |i: usize| parts.get(i)?.trim().parse::<f32>().ok();
-    Some((n(0)? as u8, n(1)? as u8, n(2)? as u8, parts.get(3).map_or(Some(1.), |_| n(3))?))
+    let c = crate::board::color::parse_color(v)?;
+    Some((c.r, c.g, c.b, c.a as f32 / 255.))
 }
 
 fn same(a: (u8, u8, u8, f32), b: (u8, u8, u8, f32)) -> bool {

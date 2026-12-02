@@ -45,11 +45,7 @@ pub fn iso_utc(ms: i64) -> String {
 pub fn parse_iso(s: &str) -> Option<i64> {
     let s = s.trim();
     let (day, time) = match s.find(['T', 't', ' ']) { Some(i) => (&s[..i], s[i + 1..].trim()), None => (s, "") };
-    let p: Vec<&str> = day.split('-').collect();
-    let [y, m, d] = p[..] else { return None };
-    if y.len() != 4 || m.is_empty() || d.is_empty() || m.len() > 2 || d.len() > 2 { return None; }
-    let (y, m, d): (i64, u32, u32) = (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);
-    if !(1..=12).contains(&m) || d < 1 || d > crate::time::days_in_month(y, m) { return None; }
+    let (y, m, d) = crate::time::parse_ymd(day)?;
     // the zone: `Z`, or a sign and hours with optional minutes
     let (clock, off) = if let Some(c) = time.strip_suffix(['Z', 'z']) { (c, 0) } else if let Some(i) = time.rfind(['+', '-']) {
         let z = time[i + 1..].replace(':', "");

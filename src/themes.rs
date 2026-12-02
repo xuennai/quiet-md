@@ -532,42 +532,8 @@ fn subst(v: &str, vars: &HashMap<String, String>, depth: u8) -> String {
 fn unquote(s: &str) -> String { s.trim().trim_matches(|c| c == '"' || c == '\'').to_string() }
 
 pub fn parse_color(v: &str) -> Option<Hsla> {
-    let v = v.trim().to_lowercase();
-    let rgba = |r: f32, g: f32, b: f32, a: f32| -> Hsla { gpui::Rgba { r: r / 255., g: g / 255., b: b / 255., a }.into() };
-    match v.as_str() {
-        "transparent" => return Some(rgba(0., 0., 0., 0.)),
-        "white" => return Some(rgba(255., 255., 255., 1.)),
-        "black" => return Some(rgba(0., 0., 0., 1.)),
-        _ => {}
-    }
-    if let Some(h) = v.strip_prefix('#') {
-        let x = |s: &str| u8::from_str_radix(s, 16).ok().map(f32::from);
-        let c: Vec<char> = h.chars().collect();
-        let d = |c: char| x(&c.to_string()).map(|n| n * 17.);
-        return match c.len() {
-            3 | 4 => Some(rgba(d(c[0])?, d(c[1])?, d(c[2])?, if c.len() == 4 { d(c[3])? / 255. } else { 1. })),
-            6 | 8 => Some(rgba(x(&h[0..2])?, x(&h[2..4])?, x(&h[4..6])?, if c.len() == 8 { x(&h[6..8])? / 255. } else { 1. })),
-            _ => None,
-        };
-    }
-    let (f, inner) = v.split_once('(')?;
-    let inner = inner.strip_suffix(')')?;
-    let parts: Vec<&str> = inner.split([',', ' ', '/']).filter(|p| !p.is_empty()).collect();
-    if parts.len() < 3 { return None }
-    let alpha = |s: Option<&&str>| -> Option<f32> { match s { None => Some(1.), Some(s) => s.strip_suffix('%').map_or_else(|| s.parse().ok(), |p| p.parse::<f32>().ok().map(|n| n / 100.)) } };
-    match f.trim() {
-        "rgb" | "rgba" => {
-            let ch = |s: &str| -> Option<f32> { s.strip_suffix('%').map_or_else(|| s.parse().ok(), |p| p.parse::<f32>().ok().map(|n| n * 2.55)) };
-            Some(rgba(ch(parts[0])?, ch(parts[1])?, ch(parts[2])?, alpha(parts.get(3))?))
-        }
-        "hsl" | "hsla" => {
-            let h: f32 = parts[0].trim_end_matches("deg").parse().ok()?;
-            let s: f32 = parts[1].trim_end_matches('%').parse::<f32>().ok()? / 100.;
-            let l: f32 = parts[2].trim_end_matches('%').parse::<f32>().ok()? / 100.;
-            Some(gpui::hsla(h.rem_euclid(360.) / 360., s, l, alpha(parts.get(3))?))
-        }
-        _ => None,
-    }
+    let c = fdl_core::board::color::parse_color(v)?;
+    Some(gpui::Rgba { r: c.r as f32 / 255., g: c.g as f32 / 255., b: c.b as f32 / 255., a: c.a as f32 / 255. }.into())
 }
 
 /// A length in pt: px / pt as written, `em` of `em`, `rem` of 16, `%` and

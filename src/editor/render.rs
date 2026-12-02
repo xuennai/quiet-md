@@ -116,6 +116,18 @@ pub(super) fn flattens(b: &Block) -> bool {
         && b.kind.nests()
 }
 
+/// The block's rows: its own and, when its children are rows of their own, theirs.
+pub(super) fn block_span(bb: &std::collections::HashMap<BlockId, Bounds<Pixels>>, b: &Block) -> Option<Bounds<Pixels>> {
+    let own = bb.get(&b.id).copied();
+    if !flattens(b) {
+        return own;
+    }
+    visible_with_gaps(&b.children, TOP)
+        .into_iter()
+        .filter_map(|(i, _)| block_span(bb, &b.children[i]))
+        .fold(own, |a, s| Some(a.map_or(s, |a| a.union(&s))))
+}
+
 /// Changes whenever a block's subtree may lay out differently (its own row
 /// only when its children are rows of their own).
 ///

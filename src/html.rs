@@ -477,7 +477,7 @@ fn css(c: Hsla) -> String {
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;").replace('`', "&#96;")
+    fdl_core::clip_html::esc_html(s)
 }
 
 #[cfg(test)]

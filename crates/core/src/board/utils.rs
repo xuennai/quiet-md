@@ -193,12 +193,12 @@ pub fn normalize_fixed_point(p: Option<[f64; 2]>) -> [f64; 2] {
 /// reads with an alpha: `transparent`, `#rgba`, `#rrggbbaa`, `rgba()` and
 /// `hsla()`/`hsva()`. Unparseable colors are opaque, as in tinycolor.
 pub fn is_transparent(color: &str) -> bool {
-    let c = color.trim().to_ascii_lowercase();
-    if c == "transparent" { return true; }
-    if let Some(hex) = c.strip_prefix('#') {
-        return hex.bytes().all(|b| b.is_ascii_hexdigit()) && match hex.len() { 4 => &hex[3..] == "0", 8 => &hex[6..] == "00", _ => false };
+    if let Some(c) = super::color::parse_color(color) {
+        return c.is_transparent();
     }
-    for f in ["rgba", "hsla", "hsva", "rgb", "hsl", "hsv"] {
+    // `hsv` / `hsva` (tinycolor accepts them, CSS does not).
+    let c = color.trim().to_ascii_lowercase();
+    for f in ["hsva", "hsv"] {
         if let Some(rest) = c.strip_prefix(f) {
             let Some(args) = rest.trim().strip_prefix('(').and_then(|r| r.strip_suffix(')')) else { return false };
             let parts: Vec<&str> = args.split(|ch: char| ch == ',' || ch == '/' || ch.is_whitespace()).filter(|s| !s.is_empty()).collect();

@@ -63,12 +63,7 @@ pub fn get_mime_type(name: &str) -> &'static str {
 
 /// `getActualMimeTypeFromImage`: png / jpg / gif / webp by leading bytes.
 pub fn sniff_image_mime_type(bytes: &[u8]) -> Option<&'static str> {
-    let b = |p: &[u8]| bytes.starts_with(p);
-    if b(&[137, 80, 78, 71, 13, 10, 26, 10]) { Some(mime::PNG) }
-    else if b(&[255, 216, 255]) { Some(mime::JPG) }
-    else if b(&[71, 73, 70, 56, 57, 97]) { Some(mime::GIF) }
-    else if bytes.len() >= 15 && b(b"RIFF") && &bytes[8..15] == b"WEBPVP8" { Some(mime::WEBP) }
-    else { None }
+    crate::data_images::image_mime(bytes).filter(|m| matches!(*m, mime::PNG | mime::JPG | mime::GIF | mime::WEBP))
 }
 
 /// `normalizeFile`: the mime type a dropped / pasted file is treated as.

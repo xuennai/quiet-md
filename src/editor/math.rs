@@ -451,41 +451,9 @@ fn snap(w: f32) -> f32 {
 }
 
 fn css_color(v: &str) -> Option<Hsla> {
-    let v = v.trim();
-    if let Some(h) = v.strip_prefix('#') {
-        let n = u32::from_str_radix(h, 16).ok()?;
-        let rgb = match h.len() {
-            3 => ((n >> 8 & 0xf) * 0x11) << 16 | ((n >> 4 & 0xf) * 0x11) << 8 | ((n & 0xf) * 0x11),
-            6 => n,
-            _ => return None,
-        };
-        return Some(rgb_u32(rgb));
-    }
-    let rgb = match v.to_ascii_lowercase().as_str() {
-        "black" => 0x000000,
-        "white" => 0xffffff,
-        "red" => 0xff0000,
-        "green" => 0x008000,
-        "blue" => 0x0000ff,
-        "yellow" => 0xffff00,
-        "cyan" | "aqua" => 0x00ffff,
-        "magenta" | "fuchsia" => 0xff00ff,
-        "gray" | "grey" => 0x808080,
-        "orange" => 0xffa500,
-        "purple" => 0x800080,
-        "brown" => 0xa52a2a,
-        "pink" => 0xffc0cb,
-        "lime" => 0x00ff00,
-        "navy" => 0x000080,
-        "teal" => 0x008080,
-        "olive" => 0x808000,
-        "maroon" => 0x800000,
-        "silver" => 0xc0c0c0,
-        "gold" => 0xffd700,
-        "violet" => 0xee82ee,
-        _ => return None,
-    };
-    Some(rgb_u32(rgb))
+    let c = fdl_core::board::color::parse_color(v)?;
+    if c.is_transparent() { return None; }
+    Some(rgb_u32(u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)))
 }
 
 /// A colour the formula names (`\color{navy}`), written for a light page: in the dark it is

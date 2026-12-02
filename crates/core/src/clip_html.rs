@@ -243,8 +243,32 @@ fn css(c: Rgba) -> String {
     if c.a >= 1. { format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b) } else { format!("rgba({},{},{},{})", c.r, c.g, c.b, c.a) }
 }
 
-pub(crate) fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+fn escape_chars(s: &str, single_quote: bool, backtick: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' if single_quote => out.push_str("&#39;"),
+            '`' if backtick => out.push_str("&#96;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn esc(s: &str) -> String {
+    escape_chars(s, false, false)
+}
+
+pub fn esc_svg(s: &str) -> String {
+    escape_chars(s, true, false)
+}
+
+pub fn esc_html(s: &str) -> String {
+    escape_chars(s, true, true)
 }
 
 /// A fragment as a whole UTF-8 page, as browsers put it in macOS's

@@ -29,20 +29,8 @@
 //!   settings we don't offer yet; their defaults are what the tools assume.
 
 use super::consts::*;
-use super::types::{Arrowhead, BindMode, FillStyle, StrokeStyle, StrokeVariability, TextAlign};
+use super::types::{Arrowhead, BindMode, FillStyle, StrokeStyle, StrokeVariability, TextAlign, str_enum};
 use std::collections::{BTreeMap, BTreeSet};
-
-macro_rules! str_enum {
-    ($(#[$m:meta])* $name:ident { $($v:ident = $s:literal),* $(,)? }) => {
-        $(#[$m])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-        pub enum $name { $($v),* }
-        impl $name {
-            pub fn as_str(self) -> &'static str { match self { $($name::$v => $s),* } }
-            pub fn parse(s: &str) -> Option<$name> { match s { $($s => Some($name::$v),)* _ => None } }
-        }
-    };
-}
 
 str_enum!(
     /// `ToolType`. Custom tools (`type: "custom"`) are not supported.

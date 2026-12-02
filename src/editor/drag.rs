@@ -5,7 +5,7 @@
 //! again, and once let go the blocks glide from the card into it.
 
 use super::core::{BlockSel, DropPlace, Seg, block_at, siblings_at};
-use super::render::{Env, Item, R, TOP, flattens, margins, visible_with_gaps};
+use super::render::{Env, Item, R, TOP, block_span, flattens, margins, visible_with_gaps};
 use super::view::Editor;
 use crate::model::*;
 use crate::feishu_theme::{self as theme, Theme};
@@ -224,14 +224,7 @@ impl Walk<'_> {
     /// The block's rows: its own and, when its children are rows of their
     /// own, theirs.
     fn span(&self, b: &Block) -> Option<Bounds<Pixels>> {
-        let own = self.bb.get(&b.id).copied();
-        if !flattens(b) {
-            return own;
-        }
-        visible_with_gaps(&b.children, TOP)
-            .into_iter()
-            .filter_map(|(i, _)| self.span(&b.children[i]))
-            .fold(own, |a, s| Some(a.map_or(s, |a| a.union(&s))))
+        block_span(self.bb, b)
     }
 
     fn nestable(b: &Block) -> bool {
