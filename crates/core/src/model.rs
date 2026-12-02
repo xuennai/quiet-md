@@ -935,6 +935,8 @@ pub struct Block {
     /// Non-zero when consecutive images came from the same HTML paragraph/strip
     /// (e.g. badge bars or button rows) and should lay out horizontally.
     pub inline_row: Option<u64>,
+    /// Optional dark-mode image source from `<picture><source media="(prefers-color-scheme: dark)" srcset="…">`.
+    pub dark_src: Option<String>,
 }
 
 impl Block {
@@ -948,6 +950,7 @@ impl Block {
             children: vec![],
             folded: false,
             inline_row: None,
+            dark_src: None,
         }
     }
 

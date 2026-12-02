@@ -143,6 +143,7 @@ fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, String>, h: &mu
     b.text.runs.len().hash(h);
     b.folded.hash(h);
     b.inline_row.hash(h);
+    b.dark_src.hash(h);
     match &b.kind {
         BlockKind::Heading { level, .. } => (level, orders.get(&b.id)).hash(h),
         BlockKind::Code { wrap, show_code, .. } => (wrap, show_code).hash(h),

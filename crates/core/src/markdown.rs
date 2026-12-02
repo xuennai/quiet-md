@@ -458,9 +458,11 @@ pub fn resolve_present(blocks: &mut [Block], dir: &Path) {
             for cell in t.rows.iter_mut().flatten() { resolve_present(&mut cell.blocks, dir); }
         }
         let BlockKind::Image { src, .. } = &mut b.kind else { continue };
-        if src.contains("://") || src.starts_with("data:") || Path::new(src.as_str()).fs_is_absolute() { continue }
-        let path = from_dir(dir, src);
-        if path.fs_is_file() || crate::vfs::lazy(&path) { *src = path.to_string_lossy().into_owned(); }
+        for s in std::iter::once(src).chain(b.dark_src.iter_mut()) {
+            if s.contains("://") || s.starts_with("data:") || Path::new(s.as_str()).fs_is_absolute() { continue }
+            let path = from_dir(dir, s);
+            if path.fs_is_file() || crate::vfs::lazy(&path) { *s = path.to_string_lossy().into_owned(); }
+        }
     }
 }
 
@@ -583,14 +585,16 @@ pub fn resolve_images(blocks: &mut [Block], base: &Path) {
             }
         }
         let BlockKind::Image { src, .. } = &mut b.kind else { continue };
-        if src.contains("://") && !src.starts_with("file://") || src.starts_with("data:") {
-            continue;
+        for s in std::iter::once(src).chain(b.dark_src.iter_mut()) {
+            if s.contains("://") && !s.starts_with("file://") || s.starts_with("data:") {
+                continue;
+            }
+            let path = match file_url(s) {
+                Some(p) => p,
+                None => from_dir(base, s),
+            };
+            *s = path.to_string_lossy().to_string();
         }
-        let path = match file_url(src) {
-            Some(p) => p,
-            None => from_dir(base, src),
-        };
-        *src = path.to_string_lossy().to_string();
     }
 }
 

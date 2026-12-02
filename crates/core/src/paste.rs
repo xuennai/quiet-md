@@ -338,6 +338,22 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                     flush(para, ctx, out);
                     out.extend(image(n, &bctx));
                 }
+                "picture" => {
+                    flush(para, ctx, out);
+                    let dark = picture_dark_src(n, &bctx);
+                    let before = out.len();
+                    for ch in n.children.borrow().iter() {
+                        node(ch, &bctx, out, para);
+                    }
+                    flush(para, &bctx, out);
+                    if let Some(dark) = dark {
+                        for b in &mut out[before..] {
+                            if matches!(b.kind, BlockKind::Image { .. }) && b.dark_src.is_none() {
+                                b.dark_src = Some(dark.clone());
+                            }
+                        }
+                    }
+                }
                 "hr" => {
                     flush(para, ctx, out);
                     out.push(Block::new(BlockKind::Divider, RichText::default()));
@@ -663,17 +679,46 @@ fn code_lang(pre: &Handle) -> Option<String> {
     None
 }
 
-fn image(n: &Handle, ctx: &Ctx) -> Option<Block> {
-    let src = attr(n, "src")?.trim().to_string();
+fn normalize_image_src(raw: &str, file: bool) -> Option<String> {
+    let src = raw.trim().to_string();
+    if src.is_empty() {
+        return None;
+    }
     let l = src.to_ascii_lowercase();
-    let src = if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("data:image/")
-        || ctx.file && (!src.is_empty() && !src.contains(':') || src.starts_with("file://"))
+    if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("data:image/")
+        || file && (!src.contains(':') || src.starts_with("file://"))
     {
-        src
+        Some(src)
     } else {
         let p = src.strip_prefix("file://")?;
-        percent_encoding::percent_decode_str(p).decode_utf8_lossy().into_owned()
-    };
+        Some(percent_encoding::percent_decode_str(p).decode_utf8_lossy().into_owned())
+    }
+}
+
+fn picture_dark_src(picture: &Handle, ctx: &Ctx) -> Option<String> {
+    for ch in picture.children.borrow().iter() {
+        if tag(ch).as_deref() != Some("source") {
+            continue;
+        }
+        let media = attr(ch, "media").unwrap_or_default().to_ascii_lowercase();
+        if !media.contains("prefers-color-scheme") || !media.contains("dark") {
+            continue;
+        }
+        let Some(srcset) = attr(ch, "srcset") else {
+            continue;
+        };
+        let Some(candidate) = srcset.split(',').next().and_then(|s| s.split_whitespace().next()) else {
+            continue;
+        };
+        if let Some(src) = normalize_image_src(candidate, ctx.file) {
+            return Some(src);
+        }
+    }
+    None
+}
+
+fn image(n: &Handle, ctx: &Ctx) -> Option<Block> {
+    let src = normalize_image_src(&attr(n, "src")?, ctx.file)?;
     let width = ctx.file.then(|| width_px(n)).flatten();
     let height = ctx.file.then(|| attr(n, "height")?.trim().trim_end_matches("px").parse::<f32>().ok().filter(|h| h.is_finite() && *h > 0.)).flatten();
     let caption = if ctx.alt { attr(n, "alt").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) } else { None };
@@ -2430,6 +2475,25 @@ mod tests {
         assert!(blocks[2].inline_row.is_some());
         assert_eq!(blocks[2].inline_row, blocks[3].inline_row);
         assert_ne!(blocks[0].inline_row, blocks[2].inline_row);
+    }
+
+    #[test]
+    fn markdown_picture_keeps_dark_mode_source() {
+        let off = super::Off { file: true, alt: true, ..Default::default() };
+        let blocks = super::markdown_to_blocks(
+            "<a href=\"https://www.star-history.com/#s1dashu/quiet-md&type=date\">\n  <picture>\n    <source media=\"(prefers-color-scheme: dark)\" srcset=\"https://api.star-history.com/svg?repos=s1dashu/quiet-md&type=date&theme=dark\" />\n    <img alt=\"Star History Chart\" src=\"https://api.star-history.com/svg?repos=s1dashu/quiet-md&type=date\" />\n  </picture>\n</a>",
+            off,
+        );
+        assert_eq!(blocks.len(), 1);
+        assert!(matches!(
+            &blocks[0].kind,
+            crate::model::BlockKind::Image { src, link: Some(_), .. }
+                if src == "https://api.star-history.com/svg?repos=s1dashu/quiet-md&type=date"
+        ));
+        assert_eq!(
+            blocks[0].dark_src.as_deref(),
+            Some("https://api.star-history.com/svg?repos=s1dashu/quiet-md&type=date&theme=dark")
+        );
     }
 
     #[test]

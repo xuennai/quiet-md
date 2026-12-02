@@ -879,6 +879,11 @@ fn error_el(w: f32, h: f32, missing: bool, blocked: bool, border: Hsla, retry: O
         .into_any_element()
 }
 
+/// The image source to display in the active theme (`dark_src` in dark mode when present).
+fn shown_src<'a>(b: &'a Block, src: &'a str) -> &'a str {
+    if crate::theme::dark() { b.dark_src.as_deref().unwrap_or(src) } else { src }
+}
+
 impl R<'_> {
     pub(super) fn image(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> AnyElement {
         self.image_el(b, env, false, cx)
@@ -890,6 +895,7 @@ impl R<'_> {
 
     fn image_el(&self, b: &Block, env: Env, inline: bool, cx: &mut Context<Editor>) -> AnyElement {
         let BlockKind::Image { src, width, height, caption, link, crop, .. } = &b.kind else { return div().into_any_element() };
+        let src = shown_src(b, src);
         let ed = self.ed;
         let ui = &ed.img;
         let id = b.id;
@@ -923,7 +929,7 @@ impl R<'_> {
         let radius = if cropping || g.crop != FULL { 0. } else { RADIUS };
 
         let weak = cx.weak_entity();
-        let src_s = src.clone();
+        let src_s = src.to_string();
         let retry: Rc<dyn Fn(&mut App)> = Rc::new(move |cx: &mut App| {
             let _ = weak.update(cx, |e, cx| e.retry_image(&src_s, cx));
         });
@@ -1211,7 +1217,9 @@ impl Editor {
 
     /// Geometry and column width of an image as last laid out.
     fn image_geo(&self, id: BlockId) -> Option<(Geo, f32)> {
-        let BlockKind::Image { src, width, height, crop, .. } = self.core.kind_of(id)? else { return None };
+        let b = self.core.block(id)?;
+        let BlockKind::Image { src, width, height, crop, .. } = &b.kind else { return None };
+        let src = shown_src(b, src);
         let container = self.img.containers.borrow().get(&id).copied().unwrap_or(self.content_width());
         let natural = self.img.local(src).and_then(|p| self.img.dims(&p));
         Some((geometry(*width, *height, *crop, natural, container), container))
@@ -1530,7 +1538,7 @@ impl Editor {
         }
         let b = self.core.block(id)?;
         let BlockKind::Image { src, caption, crop, .. } = &b.kind else { return None };
-        let ok = self.img.local(src).is_some();
+        let ok = self.img.local(shown_src(b, src)).is_some();
         let cropping = self.img.crop.as_ref().is_some_and(|c| c.id == id);
         let reset = match &self.img.crop {
             Some(c) if cropping => c.rect != FULL,
@@ -1718,8 +1726,9 @@ impl Editor {
 
     /// Path, crop and pixel size of the visible part of image `id`.
     fn lb_source(&self, id: BlockId) -> Option<(PathBuf, [f32; 4], f32, f32)> {
-        let BlockKind::Image { src, crop, .. } = self.core.kind_of(id)? else { return None };
-        let p = self.img.local(src)?;
+        let b = self.core.block(id)?;
+        let BlockKind::Image { src, crop, .. } = &b.kind else { return None };
+        let p = self.img.local(shown_src(b, src))?;
         let c = valid_crop(*crop).unwrap_or(FULL);
         let (w, h) = match self.img.dims(&p) {
             Some((w, h)) => (w * (c[2] - c[0]), h * (c[3] - c[1])),
