@@ -1032,6 +1032,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
     let mut out: Vec<Block> = vec![];
     let needs_parser = off.file && lines.iter().any(|line| {
         line.contains(['<', '[', '=']) || line.trim() == "---" || line.starts_with("    ") || line.starts_with('\t')
+            || !off.code_divider && fence(line).is_some()
     });
     let mut parsed = if needs_parser { commonmark_spans(lines, off).into_iter().peekable() } else { Vec::new().into_iter().peekable() };
     let mut i = 0;
@@ -1237,7 +1238,7 @@ fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)>
                     if event == Event::End(TagEnd::HtmlBlock) { break; }
                 }
             }
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) if !off.code_divider => {
+            Event::Start(Tag::CodeBlock(kind)) if !off.code_divider => {
                 let start = line_start(span.start);
                 let end = line_start(span.end - 1) + 1;
                 let mut code = String::new();
@@ -1249,7 +1250,11 @@ fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)>
                     }
                 }
                 if source[starts[start]..span.start].trim().is_empty() {
-                    let lang = crate::lang::resolve("").to_string();
+                    let info = match kind {
+                        CodeBlockKind::Indented => "",
+                        CodeBlockKind::Fenced(ref info) => info.split_whitespace().next().unwrap_or(""),
+                    };
+                    let lang = crate::lang::resolve(info).to_string();
                     let code = code.strip_suffix('\n').unwrap_or(&code);
                     let block = Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false }, RichText::plain(code));
                     fragments.push((start, end, vec![block]));
@@ -2180,6 +2185,17 @@ mod tests {
         assert_eq!(t.text, format!("use {} and the alias; tax($7$).", crate::editor::core::EQUATION));
         assert!(t.spans().any(|(_, m)| m.bold && m.inline.as_ref().and_then(|i| i.equation()) == Some("x / 2")));
         assert!(t.spans().any(|(r, m)| m.bold && m.link.as_deref() == Some("quiet-wiki:Page#Section|the alias") && &t.text[r] == "the alias"));
+    }
+
+    #[test]
+    fn commonmark_code_fence_keeps_source_lines_and_literal_markup() {
+        let off = super::Off { file: true, ..Default::default() };
+        let lines = ["```rust", "  [[wiki]]", "  $x$ <u>x</u>", "```", "after"];
+        let spans = super::commonmark_spans(&lines, off);
+        let [(start, end, blocks)] = spans.as_slice() else { panic!("wrong code spans: {spans:?}") };
+        assert_eq!((*start, *end), (0, 4));
+        assert_eq!(blocks[0].text.text, "  [[wiki]]\n  $x$ <u>x</u>");
+        assert!(matches!(&blocks[0].kind, crate::model::BlockKind::Code { lang, .. } if lang == &crate::lang::resolve("rust").to_string()));
     }
 
     #[test]
