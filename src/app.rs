@@ -270,7 +270,11 @@ pub fn quit(cx: &mut App) {
         .windows()
         .into_iter()
         .filter_map(|w| w.downcast::<Workspace>())
-        .map(|w| w.update(cx, |ws, _, cx| ws.save_before(cx, |_, _, cx| cx.defer(quit))).unwrap_or(false))
+        .map(|w| w.update(cx, |ws, _, cx| {
+            ws.remember_scroll(cx);
+            ws.flush_view_state();
+            ws.save_before(cx, |_, _, cx| cx.defer(quit))
+        }).unwrap_or(false))
         .fold(true, |ready, saved| ready & saved);
     if ready {
         cx.quit();
@@ -680,7 +684,7 @@ impl Workspace {
         window.on_window_should_close(cx, move |_, cx| {
             crate::quick_note::persist(cx);
             this.update(cx, |w, cx| {
-                w.cancel_shortcut_recording(cx); w.flush_view_state();
+                w.cancel_shortcut_recording(cx); w.remember_scroll(cx); w.flush_view_state();
                 let saved = w.save_before(cx, |w, window, cx| { w.drop_blank_quick_note(cx); window.remove_window() });
                 if saved { w.drop_blank_quick_note(cx); }
                 saved
@@ -1168,8 +1172,9 @@ impl Workspace {
             let core = peer.read(cx).core.clone();
             editor.update(cx, |e, cx| e.receive_document(&core, cx));
         }
-        // 阅读位置: back to where this document was left, on its first frame.
-        let top = self.store.scroll_top(id);
+        // 阅读位置: back to where a library note was left, on its first frame.
+        // Standalone local files opened from Explorer/Finder start at the top.
+        let top = if meta.as_ref().is_some_and(|m| m.local()) { None } else { self.store.scroll_top(id) };
         editor.update(cx, |e, _| e.restore_top = top);
         self.editor_sub = Some(cx.subscribe_in(&editor, window, |this, _, ev: &EditorEvent, window, cx| match ev {
             EditorEvent::Changed => {
@@ -1301,6 +1306,8 @@ impl Workspace {
     /// ⌘W: the window goes once its note is saved (an empty 快速笔记 to the 回收站 first).
     pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         crate::quick_note::persist(cx);
+        self.remember_scroll(cx);
+        self.flush_view_state();
         if self.save_before(cx, |w, window, cx| { w.drop_blank_quick_note(cx); window.remove_window() }) { self.drop_blank_quick_note(cx); window.remove_window(); }
     }
 
