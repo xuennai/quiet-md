@@ -186,15 +186,14 @@ fn thumb_blocks(blocks: &[crate::model::Block], budget: &mut usize, depth: usize
                     crate::model::TableCell { blocks: thumb_blocks(&cell.blocks, budget, depth + 1, numbers, eqnos, grids), bg: cell.bg.clone(), valign: cell.valign.clone(),
                         colspan: cell.colspan.min((nc - c) as u32), rowspan: cell.rowspan.min((nr - r) as u32) }
                 }).collect()).collect();
-                BlockKind::Table(crate::model::Table { col_widths: t.col_widths.iter().take(nc).copied().collect(), header_rows: t.header_rows.min(nr), header_col: t.header_col, rows })
+                BlockKind::Table(crate::model::Table { col_widths: t.col_widths.iter().take(nc).copied().collect(), header_rows: t.header_rows.min(nr), header_col: t.header_col, caption: t.caption.clone(), rows })
             }
             BlockKind::Image { src, width, height, .. } => {
                 let mut kind = b.kind.clone();
                 // The file and missing dimensions found once per cached thumbnail, not each frame:
                 // finding the file asks the disk (`moved_asset`), which a frame must not wait on.
                 let path = crate::store::image_path(src);
-                let dimensions = path.as_ref().and_then(|p| image::ImageReader::open(p).ok())
-                    .and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.into_dimensions().ok());
+                let dimensions = path.as_deref().and_then(crate::editor::image::shown_dims);
                 let (iw, ih) = dimensions.map(|(w, h)| (w.max(1) as f32, h.max(1) as f32)).unwrap_or((690., 460.));
                 let w = width.unwrap_or_else(|| height.map(|h| h * iw / ih).unwrap_or(iw)).max(1.);
                 let h = height.unwrap_or(w * ih / iw).max(1.);
@@ -427,10 +426,10 @@ impl SortDir {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PageSort { Manual, Visited, Modified, Created, Title }
+pub(crate) enum PageSort { Manual, Visited, Modified, Created, Title, Kind }
 impl PageSort {
-    fn key(self) -> &'static str { match self { Self::Manual => "manual", Self::Visited => "visited", Self::Modified => "modified", Self::Created => "created", Self::Title => "title" } }
-    fn of(key: &str) -> Self { match key { "manual" => Self::Manual, "modified" => Self::Modified, "created" => Self::Created, "title" => Self::Title, "visited" => Self::Visited, _ => Self::Manual } }
+    fn key(self) -> &'static str { match self { Self::Manual => "manual", Self::Visited => "visited", Self::Modified => "modified", Self::Created => "created", Self::Title => "title", Self::Kind => "kind" } }
+    fn of(key: &str) -> Self { match key { "manual" => Self::Manual, "modified" => Self::Modified, "created" => Self::Created, "title" => Self::Title, "kind" => Self::Kind, "visited" => Self::Visited, _ => Self::Manual } }
 }
 impl PageSort {
     fn label(self) -> &'static str {
@@ -440,10 +439,11 @@ impl PageSort {
             Self::Modified => "最近修改时间",
             Self::Created => "创建时间",
             Self::Title => "标题",
+            Self::Kind => "类型",
         }
     }
     /// The direction a column sorts by the first time it is picked.
-    fn default_dir(self) -> SortDir { if self == Self::Title { SortDir::Asc } else { SortDir::Desc } }
+    fn default_dir(self) -> SortDir { if matches!(self, Self::Title | Self::Kind) { SortDir::Asc } else { SortDir::Desc } }
     /// 手动排序 has no direction; the others do.
     fn directional(self) -> bool { self != Self::Manual }
 }
@@ -535,7 +535,7 @@ impl FolderPage {
             PageSort::Visited => Some(Col::Visited),
             PageSort::Modified => Some(Col::Modified),
             PageSort::Created => Some(Col::Created),
-            PageSort::Title | PageSort::Manual => None,
+            PageSort::Title | PageSort::Kind | PageSort::Manual => None,
         }
     }
 }
@@ -590,10 +590,22 @@ impl Order {
             PageSort::Visited => asc(visited(a).cmp(&visited(b))),
             PageSort::Modified => asc(a.meta.modified.cmp(&b.meta.modified)),
             PageSort::Created => asc(a.meta.created.cmp(&b.meta.created)),
+            PageSort::Kind => asc(kind_class(a).cmp(&kind_class(b)).then_with(|| fdl_core::natural::cmp(&a.title, &b.title))),
             PageSort::Manual => std::cmp::Ordering::Equal,
         };
         let group = if self.folders_first { b.meta.folder.is_some().cmp(&a.meta.folder.is_some()) } else { std::cmp::Ordering::Equal };
         group.then(order).then_with(|| a.meta.place().cmp(&b.meta.place())).then_with(|| a.id.cmp(&b.id))
+    }
+}
+
+/// 按类型: folders, documents, Markdown, 画板, then 数据表. Names order equals kinds.
+fn kind_class(e: &Entry) -> u8 {
+    use crate::store::DocKind;
+    match e.meta.kind {
+        _ if e.meta.folder.is_some() => 0,
+        DocKind::Doc => if e.meta.markdown { 2 } else { 1 },
+        DocKind::Board => 3,
+        DocKind::Table => 4,
     }
 }
 
@@ -1268,6 +1280,35 @@ mod sort_tests {
     }
 
     #[test]
+    fn kinds_group_then_sort_names() {
+        use crate::store::DocKind;
+        let mut folder = page("folder", "Same", 0, 0, 1, true);
+        let doc = page("doc", "Same", 0, 0, 2, false);
+        let mut md = page("md", "Same", 0, 0, 3, false);
+        let mut board = page("board", "Same", 0, 0, 4, false);
+        let mut table = page("table", "Same", 0, 0, 5, false);
+        md.meta.markdown = true;
+        board.meta.kind = DocKind::Board;
+        table.meta.kind = DocKind::Table;
+        // A folder's 正文 belongs with its folder, not with Markdown pages.
+        folder.meta.markdown = true;
+        let mut v = vec![table, board.clone(), md, doc, folder];
+        sort_entries(&mut v, Order { field: PageSort::Kind, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["folder", "doc", "md", "board", "table"]);
+        sort_entries(&mut v, Order { field: PageSort::Kind, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["table", "board", "md", "doc", "folder"]);
+        // The same kind is alphabetical, not its hand order.
+        let other = page("board2", "图2", 0, 0, 0, false);
+        board.title = "图10".into();
+        let mut v = vec![board, other];
+        sort_entries(&mut v, Order { field: PageSort::Kind, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["board2", "board"]);
+        assert_eq!(PageSort::of(PageSort::Kind.key()), PageSort::Kind);
+        assert_eq!(PageSort::Kind.default_dir(), SortDir::Asc);
+        assert!(PageSort::Kind.directional());
+    }
+
+    #[test]
     fn manual_order_is_the_sidebar_order() {
         let mut v = vec![
             page("a", "A", 10, 10, 2, false),
@@ -1314,7 +1355,7 @@ mod sort_tests {
             e
         };
         let mut v = vec![row("b", "Alpha", 2), row("a", "Zulu", 1), page("x", "Middle", 5, 5, 0, false)];
-        for field in [PageSort::Title, PageSort::Modified, PageSort::Manual] {
+        for field in [PageSort::Title, PageSort::Kind, PageSort::Modified, PageSort::Manual] {
             for dir in [SortDir::Asc, SortDir::Desc] {
                 sort_entries(&mut v, Order { field, dir, folders_first: false });
                 assert_eq!(ids(&v), ["top:a", "top:b", "x"]);

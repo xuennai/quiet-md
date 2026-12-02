@@ -369,8 +369,7 @@ fn svg_picture(bytes: &[u8], cap: u32) -> Option<(image::DynamicImage, u32, u32)
 }
 
 fn picture_dimensions(path: &Path) -> Option<(f32, f32)> {
-    image::ImageReader::open(path).ok().and_then(|r| r.with_guessed_format().ok())
-        .and_then(|r| r.into_dimensions().ok()).map(|(w, h)| (w as f32, h as f32))
+    shown_dims(path).map(|(w, h)| (w as f32, h as f32))
         .or_else(|| {
             if path.fs_metadata().ok()?.len() > SVG_BYTES as u64 { return None; }
             let bytes = fdl_core::vfs::read(path).ok()?;
@@ -379,8 +378,56 @@ fn picture_dimensions(path: &Path) -> Option<(f32, f32)> {
         })
 }
 
+/// A photo's EXIF orientation (#515): a phone stores a portrait shot landscape and says how to turn
+/// it. A JPEG's comes from its APP1 `Exif` segment (the `image` crate here has no JPEG decoder of its
+/// own), a TIFF's from its decoder. A PNG's `eXIf` is left alone: PNGs decode row by row
+/// (`decode_png`), never turned, and their size must say the same.
+pub(crate) fn orientation_of(bytes: &[u8]) -> image::metadata::Orientation {
+    use image::{ImageDecoder as _, metadata::Orientation};
+    let o = if bytes.starts_with(&[0xFF, 0xD8]) { jpeg_exif(bytes).and_then(Orientation::from_exif_chunk) }
+        else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") { image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok().and_then(|r| r.into_decoder().ok()).and_then(|mut d| d.orientation().ok()) }
+        else { None };
+    o.unwrap_or(Orientation::NoTransforms)
+}
+
+/// A JPEG's Exif data (from its TIFF header on), walking the segments before the scan.
+fn jpeg_exif(b: &[u8]) -> Option<&[u8]> {
+    let mut i = 2;
+    while i + 4 <= b.len() && b[i] == 0xFF {
+        let (marker, len) = (b[i + 1], u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize);
+        if marker == 0xDA || len < 2 { return None }
+        let seg = b.get(i + 4..i + 2 + len)?;
+        if marker == 0xE1 && let Some(tiff) = seg.strip_prefix(b"Exif\0\0") { return Some(tiff) }
+        i += 2 + len;
+    }
+    None
+}
+
+/// An orientation that turns the picture a quarter: its width and height swap.
+pub(crate) fn turns(o: image::metadata::Orientation) -> bool {
+    use image::metadata::Orientation::*;
+    matches!(o, Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH)
+}
+
+/// `path`'s size as shown, its EXIF orientation applied (a header and the Exif segment read, not
+/// the pixels).
+pub(crate) fn shown_dims(path: &Path) -> Option<(u32, u32)> {
+    let (w, h) = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_dimensions().ok()?;
+    let mut head = vec![];
+    if let Ok(f) = fdl_core::vfs::File::open(path) { let _ = std::io::Read::read_to_end(&mut std::io::Read::take(f, 256 * 1024), &mut head); }
+    Some(if turns(orientation_of(&head)) { (h, w) } else { (w, h) })
+}
+
+/// `path` decoded whole and turned as its EXIF says.
+pub(crate) fn decode_shown(path: &Path) -> Option<image::DynamicImage> {
+    let bytes = fdl_core::vfs::read(path).ok()?;
+    let mut im = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok()?.decode().ok()?;
+    im.apply_orientation(orientation_of(&bytes));
+    Some(im)
+}
+
 /// `path` decoded with its long edge at most `cap` (0: as is), with the
-/// file's own size.
+/// file's own size (as shown: a photo's EXIF orientation applied, #515).
 fn shrunk(path: &Path, cap: u32) -> Result<(image::DynamicImage, u32, u32), ImageCacheError> {
     // A PNG streams from the file, never read whole.
     let (im, w, h) = match if cap > 0 { decode_png(path, cap) } else { None } {
@@ -394,10 +441,13 @@ fn shrunk(path: &Path, cap: u32) -> Result<(image::DynamicImage, u32, u32), Imag
             let jpeg = if format == image::ImageFormat::Jpeg && cap > 0 {
                 std::panic::catch_unwind(|| decode_jpeg(&bytes, cap)).ok().flatten()
             } else { None };
-            match jpeg {
+            let (mut im, w, h) = match jpeg {
                 Some(j) => j,
                 None => { let im = image::load_from_memory_with_format(&bytes, format)?; let (w, h) = (im.width(), im.height()); (im, w, h) }
-            }
+            };
+            let o = orientation_of(&bytes);
+            im.apply_orientation(o);
+            if turns(o) { (im, h, w) } else { (im, w, h) }
         }
     };
     let long = w.max(h);
@@ -969,28 +1019,31 @@ impl R<'_> {
         // the caption grey, centred.
         let caption_el = show_caption.then(|| {
             let wrap = div().id(("image-caption", id.0)).mt(px(6.)).w_full().flex().font_family(theme::DOC_UI_FONT);
-            match ed.caption_field(id).filter(|_| !self.ghost) {
-                Some(f) => wrap
-                    .child(f)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|e, _, _, cx| {
-                            cx.stop_propagation();
-                            e.core.clear_block_sel();
-                            e.menu = None;
-                            cx.notify();
-                        }),
-                    )
-                    .into_any_element(),
-                None => wrap
+            if self.ghost {
+                return wrap
                     .justify_center()
                     .text_size(px(13.))
                     .line_height(px(20.))
                     .font_weight(FontWeight::LIGHT)
                     .text_color(Theme::caption())
                     .child(caption.clone().unwrap_or_default())
-                    .into_any_element(),
+                    .into_any_element();
             }
+            wrap
+                .child(ed.caption_view(id, super::caption::CaptionKind::Image, bw, cx))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|e, _, _, cx| {
+                        // Keep the image selected while its caption field is
+                        // clicked: an empty caption is only drawn while the
+                        // image is active, so clearing it would remove the
+                        // field before the click can focus it.
+                        cx.stop_propagation();
+                        e.menu = None;
+                        cx.notify();
+                    }),
+                )
+                .into_any_element()
         });
         div()
             .w_full()
@@ -1555,7 +1608,7 @@ impl Editor {
     }
 
     /// 添加描述 / 编辑描述: shows the description and puts the caret in it.
-    fn edit_caption(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit_caption(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
         if self.img.crop.is_some() {
             self.save_crop(false, window, cx);
         }
@@ -1768,7 +1821,7 @@ impl Editor {
             bg.spawn(async move {
                 if crop == FULL {
                     let _ = fdl_core::vfs::copy(&path, &dest);
-                } else if let Ok(im) = image::ImageReader::open(&path).and_then(|r| r.with_guessed_format()).map_err(anyhow::Error::from).and_then(|r| Ok(r.decode()?)) {
+                } else if let Some(im) = decode_shown(&path) {
                     let (w, h) = (im.width() as f32, im.height() as f32);
                     let (x, y) = ((crop[0] * w).round() as u32, (crop[1] * h).round() as u32);
                     let (cw, ch) = (((crop[2] - crop[0]) * w).round().max(1.) as u32, ((crop[3] - crop[1]) * h).round().max(1.) as u32);
@@ -1878,7 +1931,7 @@ impl Editor {
         let k = ease_out((lb.chrome_t.elapsed().as_secs_f32() / FADE).min(1.));
         let chrome = if lb.chrome { k } else { 1. - k };
         // Idle with the controls faded out: no pointer until the mouse moves.
-        if !lb.chrome && k >= 1. { cx.hide_cursor_until_mouse_moves(); }
+        if !lb.chrome && k >= 1. { crate::devtools::hide_cursor(cx); }
         let (sw, sh) = (w * lb.scale, h * lb.scale);
         let (left, top) = (vw / 2. + lb.tx - sw / 2., vh / 2. + lb.ty - sh / 2.);
         let can_drag = sw > vw + 0.5 || sh > vh + 0.5;
@@ -2295,6 +2348,11 @@ fn adopt_file(cached: &Path) -> Option<PathBuf> {
     store_image(&bytes, ext).ok()
 }
 
+/// Some image hosts refuse requests that don't look like a browser — 知乎's
+/// zhimg.com answers `curl/8.x` with 403 before it even looks at the path — so
+/// the fetch goes out with a browser's User-Agent.
+const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
 fn download(url: &str, dest: &Path) -> bool {
     let Some(dir) = dest.parent() else { return false };
     let Some(assets) = dir.parent() else { return false };
@@ -2303,7 +2361,7 @@ fn download(url: &str, dest: &Path) -> bool {
     let tmp = dest.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
     let Ok(file) = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) else { return false };
     let mut curl = std::process::Command::new("curl");
-    curl.args(["-q", "-gfsSL", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "60", "--"])
+    curl.args(["-q", "-gfsSL", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "60", "-A", BROWSER_UA, "--"])
         .arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(file)
@@ -2520,6 +2578,31 @@ mod tests {
     use crate::model::{Block, BlockKind, RichText};
     use gpui::ImageFormat;
 
+    /// #515: an 8×4 JPEG whose EXIF says turn 90° clockwise (a phone's portrait shot) shows 4×8, as
+    /// its size for layout says too; its left half (blue) ends up on top.
+    #[test]
+    fn exif_orientation_turns_a_photo() {
+        use base64::Engine;
+        let jpeg = base64::engine::general_purpose::STANDARD.decode("/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wAARCAAEAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD4D+Bf/MU/7Yf+1KKKKn6SX/J6c1/7gf8AqNRP7x8AP+TR5b/3G/8AUiqf/9k=").unwrap();
+        assert_eq!(super::orientation_of(&jpeg), image::metadata::Orientation::Rotate90);
+        assert_eq!(super::orientation_of(b"\x89PNG\r\n\x1a\n"), image::metadata::Orientation::NoTransforms);
+        let dir = std::env::temp_dir().join(format!("exif-turn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("portrait.jpg");
+        std::fs::write(&path, &jpeg).unwrap();
+        assert_eq!(super::shown_dims(&path), Some((4, 8)));
+        for cap in [0, 6] {
+            let (im, w, h) = super::shrunk(&path, cap).unwrap();
+            assert_eq!((w, h), (4, 8), "cap {cap}");
+            assert!(im.height() > im.width(), "cap {cap}: {}×{}", im.width(), im.height());
+        }
+        let shown = super::decode_shown(&path).unwrap().into_rgb8();
+        assert_eq!((shown.width(), shown.height()), (4, 8));
+        let (top, bottom) = (shown.get_pixel(1, 1), shown.get_pixel(1, 6));
+        assert!(top[2] > top[0] && bottom[0] > bottom[2], "turned the wrong way: top {top:?} bottom {bottom:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn img(src: &str) -> Block {
         Block::new(BlockKind::Image { src_kind: "src".into(), src: src.into(), width: None, height: None, caption: None, link: None, crop: None }, RichText::default())
     }
@@ -2547,6 +2630,38 @@ mod tests {
         let im = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x + y) % 239) as u8]));
         image::DynamicImage::ImageRgb8(im).save_with_format(&p, image::ImageFormat::Jpeg).unwrap();
         p
+    }
+
+    /// Hosts that refuse non-browser agents (zhimg.com answers `curl/8.x`
+    /// with 403) must see a browser's User-Agent on the fetch; a served
+    /// picture comes back and lands in the cache.
+    #[test]
+    #[cfg(unix)]
+    fn downloads_go_out_with_a_browser_user_agent() {
+        use fdl_core::vfs::PathExt as _;
+        use std::io::{Read, Write};
+        let dir = std::env::temp_dir().join(format!("qmd-img-dl-{}", fdl_core::vfs::process_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = std::fs::read(photo(&dir, 8, 8)).unwrap();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut req = [0u8; 2048];
+            let n = s.read(&mut req).unwrap_or(0);
+            let req = String::from_utf8_lossy(&req[..n]).to_ascii_lowercase();
+            let ua = req.lines().find(|l| l.starts_with("user-agent:")).unwrap_or_default().trim().to_string();
+            let _ = tx.send(ua);
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let _ = s.write_all(&body);
+        });
+        let dest = dir.join("out");
+        assert!(super::download(&format!("http://127.0.0.1:{port}/x"), &dest));
+        let ua = rx.recv().unwrap();
+        assert!(ua.starts_with("user-agent: mozilla/5.0"), "got: {ua:?}");
+        assert!(dest.fs_is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

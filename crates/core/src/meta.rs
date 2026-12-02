@@ -673,7 +673,7 @@ fn write_own(root: &Path, me: &Device, merged: &mut Merged, shards: Option<&BTre
     if !own.fs_is_dir() && out.values().all(BTreeMap::is_empty) { return Ok(()) }
     crate::vfs::create_dir_all(&own)?;
     let mut wrote = vec!["device.json".to_string()];
-    put_shard(&own.join("device.json"), &serde_json::to_vec_pretty(me)?)?;
+    let mut written = put_shard(&own.join("device.json"), &serde_json::to_vec_pretty(me)?)? as usize;
     for (n, items) in out {
         let (name, p) = (shard_name(n), own.join(shard_name(n)));
         let rel = format!("{}/{name}", me.id);
@@ -682,14 +682,22 @@ fn write_own(root: &Path, me: &Device, merged: &mut Merged, shards: Option<&BTre
             merged.last.remove(&rel);
         } else {
             let last = items.values().flat_map(|f| f.values().map(|x| x.1)).max().unwrap_or(0);
-            put_shard(&p, &serde_json::to_vec_pretty(&ShardFile { v: 1, items })?)?;
+            written += put_shard(&p, &serde_json::to_vec_pretty(&ShardFile { v: 1, items })?)? as usize;
             merged.last.insert(rel, (me.id.clone(), last));
         }
         wrote.push(name);
     }
-    // The folder's entries synced once, for every shard written.
+    // The folder's entries synced once, for every shard written. A write of several (a first open,
+    // an import, a migration) ends with one full flush: on Apple storage F_FULLFSYNC flushes the
+    // whole device's cache, not just this descriptor, so every shard ordered before it is on the
+    // disk once it returns. One or two (a pin, a move, a rename) stay ordered: old or new after a
+    // power cut, not waited for. What holds is each shard old or new; a write of several stopped
+    // part way can leave some shards new and others old (not the whole write or nothing), which
+    // the merged view reads as it reads another device's half-arrived files.
     #[cfg(unix)]
-    crate::vfs::File::open(&own)?.sync_all()?;
+    sync_file(&crate::vfs::File::open(&own)?, if written > 2 { Flush::Full } else { Flush::Ordered })?;
+    #[cfg(not(unix))]
+    let _ = written;
     if let Some(files) = merged.files.as_mut() {
         for name in wrote {
             let rel = format!("{}/{name}", me.id);
@@ -705,14 +713,27 @@ fn write_own(root: &Path, me: &Device, merged: &mut Merged, shards: Option<&BTre
 /// `bytes` already, the folder's entry left for the caller to sync. Its
 /// `.bak` (for `load_json`) is a cache: not synced to the disk, it costs a
 /// shard no second sync.
-fn put_shard(path: &Path, bytes: &[u8]) -> Result<()> {
+fn put_shard(path: &Path, bytes: &[u8]) -> Result<bool> {
     if hold_dataless(path) { return Err(not_written(path)) }
     match crate::vfs::read(path) {
-        Ok(old) if old == bytes => return Ok(()),
+        Ok(old) if old == bytes => return Ok(false),
         Ok(old) => { let _ = write_cache(&with_suffix(path, ".bak"), &old); }
         Err(_) => {}
     }
-    write_atomic_then(path, bytes, false)
+    // Ordered, not flushed: old or new after a power cut; `write_own` decides on the flush.
+    write_atomic_with(path, bytes, false, Flush::Ordered)?;
+    Ok(true)
+}
+
+// Tests: the shard writes from now on fail before replacing their file once `n` have been
+// made (`set_crash_after`), as a crash there would leave them.
+#[cfg(test)]
+thread_local! { static CRASH_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) }; }
+#[cfg(test)]
+pub(crate) fn set_crash_after(n: Option<usize>) { CRASH_AFTER.with(|c| c.set(n)); }
+#[cfg(test)]
+pub(crate) fn crash_point() -> bool {
+    CRASH_AFTER.with(|c| match c.get() { Some(0) => true, Some(n) => { c.set(Some(n - 1)); false } None => false })
 }
 
 /// `write_own` for a device with one whole file (FORMAT 5).
@@ -822,8 +843,12 @@ pub(super) fn to_shards(root: &Path, me: &Device, warnings: &mut Vec<String>) ->
     let mut shards: BTreeMap<u8, BTreeMap<String, Fields>> = BTreeMap::new();
     for (item, fields) in f.items { shards.entry(shard_of(&item)).or_default().insert(item, fields); }
     crate::vfs::create_dir_all(&tmp)?;
-    write_atomic(&tmp.join("device.json"), &serde_json::to_vec_pretty(me)?)?;
-    for (n, items) in shards { write_atomic(&tmp.join(shard_name(n)), &serde_json::to_vec_pretty(&ShardFile { v: 1, items })?)?; }
+    // Nothing in the temporary folder is seen until it is renamed into place: its files need only
+    // be ordered before that rename, and the folder holding it is fully flushed after.
+    write_atomic_with(&tmp.join("device.json"), &serde_json::to_vec_pretty(me)?, false, Flush::Ordered)?;
+    for (n, items) in shards { write_atomic_with(&tmp.join(shard_name(n)), &serde_json::to_vec_pretty(&ShardFile { v: 1, items })?, false, Flush::Ordered)?; }
+    #[cfg(unix)]
+    sync_file(&crate::vfs::File::open(&tmp)?, Flush::Ordered)?;
     crate::vfs::rename(&tmp, &own)?;
     #[cfg(unix)]
     crate::vfs::File::open(&d)?.sync_all()?;

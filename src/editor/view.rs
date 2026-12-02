@@ -286,6 +286,8 @@ pub struct Editor {
     pub(super) cat_entries: Rc<Vec<super::catalogue::CatEntry>>,
     /// The `core.generation` `cat_entries` was built from.
     pub(super) cat_generation: Option<u64>,
+    /// The outline's measured width, and the generation and UI font it was measured for.
+    pub(super) cat_width: (Option<(u64, &'static str)>, f32),
     /// Headings folded in the catalogue only.
     pub(super) cat_collapsed: std::collections::HashSet<BlockId>,
     pub(super) cat_active: Option<BlockId>,
@@ -319,6 +321,9 @@ pub struct Editor {
     pub(super) tables: super::table::TableUi,
     /// Name / description fields of code blocks and images (`caption.rs`).
     pub(super) captions: HashMap<BlockId, (Entity<TextField>, Vec<Subscription>)>,
+    /// The caption field holding focus this frame: it shows its source while
+    /// the other captions render their inline formulas.
+    pub(super) caption_editing: Option<BlockId>,
     pub(super) img: super::image::ImageUi,
     pub(super) cd: super::countdown::CdUi,
     pub(super) boards: super::board::BoardUi,
@@ -423,8 +428,10 @@ impl Editor {
                 let Some(Menu::Equation { block, offset }) = this.menu.clone() else { return };
                 match ev {
                     TextFieldEvent::Changed => {
-                        let src = field.read(cx).text.clone();
+                        let (src, at_end) = { let f = field.read(cx); (f.text.clone(), f.caret() == f.text.len()) };
                         this.core.set_equation_source(Pos::new(block, offset), &src);
+                        // typing or pasting at the end of a long source keeps it in sight (#516)
+                        if at_end { crate::design::scroll::handle("equation-input").scroll_to_bottom(); }
                         this.changed(window, cx);
                     }
                     TextFieldEvent::Cancel | TextFieldEvent::RightEdge => this.close_equation_editor(true, window, cx),
@@ -535,6 +542,7 @@ impl Editor {
             sub_pages: vec![],
             cat_entries: Rc::default(),
             cat_generation: None,
+            cat_width: (None, 0.),
             cat_collapsed: Default::default(),
             cat_active: None,
             cat_shown_active: None,
@@ -555,6 +563,7 @@ impl Editor {
             col_anim: HashMap::default(),
             tables: Default::default(),
             captions: HashMap::new(),
+            caption_editing: None,
             img: super::image::ImageUi::new(window.window_handle(), cx),
             file: super::file::FileUi::new(),
             heading_orders: Default::default(),
@@ -659,6 +668,7 @@ impl Editor {
         self.menu = None;
         self.slash = None;
         self.cat_generation = None;
+        self.cat_width.0 = None;
         self.ro_doc = self.read_only.then(|| self.core.doc.clone());
         self.follow_open_board(board_at, cx);
         self.refresh_find(false, cx);
@@ -1164,6 +1174,7 @@ impl Editor {
             col_widths: vec![100.; cols],
             header_rows: 0,
             header_col: false,
+            caption: None,
             rows: (0..rows).map(|_| (0..cols).map(|_| TableCell::empty()).collect()).collect(),
         };
         let first = t.rows[0][0].blocks[0].id;

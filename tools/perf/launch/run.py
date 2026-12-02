@@ -85,6 +85,8 @@ def parse(log):
         d = dict(x.split('=', 1) for x in kv if '=' in x)
         if kind == 'start':
             ev['load'] = float(d['load'])
+        elif kind == 'occlusion':
+            ev['visible'] = d['visible'] == '1'
         elif kind == 'order':
             ev['order'] = float(d['t']); ev['fps'] = int(d['fps']); ev['scale'] = float(d['scale'])
         elif kind == 'commit':
@@ -212,11 +214,13 @@ def one(args, label, app, name, sc, lib, work, tools, usage, keep_png):
     env.update({k: str(v) for k, v in sc.get('probe', {}).items()})
     if args.allocs:
         env['QPERF_ALLOCS'] = '1'
-    argv = [str(exe), '-ApplePersistenceIgnoreState', 'YES'] + ([str(lib / sc['open'])] if sc.get('open') else [])
+    if args.malloc_stacks:
+        env['MallocStackLogging'] = '1'
+    argv = [str(exe), '-ApplePersistenceIgnoreState', 'YES', *args.arg] + ([str(lib / sc['open'])] if sc.get('open') else [])
     with (work / 'app.out').open('w') as out:
         p = subprocess.Popen(argv, env=env, stdout=out, stderr=out)
     seen = {}
-    guard = subprocess.Popen([tools['winguard'], str(p.pid), str(sc['seconds'] + 15)], stdout=subprocess.PIPE, text=True)
+    guard = subprocess.Popen([tools['winguard'], str(p.pid), str((args.seconds or sc['seconds']) + 15)], stdout=subprocess.PIPE, text=True)
     def watch():
         for line in guard.stdout:
             word, *v = line.split()
@@ -227,16 +231,26 @@ def one(args, label, app, name, sc, lib, work, tools, usage, keep_png):
     t = threading.Thread(target=watch); t.start()
     sampler = None
     if args.sample:
-        # A call-stack profile from launch (macOS `sample`, 1 ms interval): use a build with symbols.
-        sampler = subprocess.Popen(['sample', str(p.pid), str(args.sample), '1', '-mayDie', '-file', str(work / 'sample.txt')],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # A call-stack profile (macOS `sample`, 1 ms interval) from launch or from --sample-at seconds
+        # after it: use a build with symbols.
+        def start_sampler():
+            nonlocal sampler
+            if args.sample_at: time.sleep(args.sample_at)
+            if p.poll() is None:
+                sampler = subprocess.Popen(['sample', str(p.pid), str(args.sample), '1', '-mayDie', '-file', str(work / 'sample.txt')],
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        threading.Thread(target=start_sampler, daemon=True).start()
     samples = []
-    end = time.monotonic() + sc['seconds']
+    end = time.monotonic() + (args.seconds or sc['seconds'])
     while time.monotonic() < end and p.poll() is None:
         u = usage.read(p.pid)
         if u: samples.append(u)
         time.sleep(0.25)
     final = usage.read(p.pid)
+    if args.malloc_stacks and p.poll() is None:
+        # Live heap by allocating stack (MallocStackLogging): what holds the memory, by code path.
+        with (work / 'malloc_history.txt').open('w') as f:
+            subprocess.run(['malloc_history', str(p.pid), '-allBySize'], stdout=f, stderr=subprocess.DEVNULL)
     if args.footprint and p.poll() is None:
         # The memory by category (macOS `footprint`) just before the app quits.
         with (work / 'footprint.txt').open('w') as f:
@@ -254,6 +268,15 @@ def one(args, label, app, name, sc, lib, work, tools, usage, keep_png):
     for line in (work / 'qperf.log').read_text().splitlines():
         if line.startswith('qperf start'):
             start = float(re.search(r'epoch=([\d.]+)', line).group(1))
+    if ev.get('visible') is False:
+        # Covered when the run ended (the screen locked, most often): nothing was drawn to time.
+        res['occluded'] = True
+        print(f'warning: {label} {name}: the window was covered (screen locked?): no frame timings', file=sys.stderr)
+    meta = [f.stat().st_mtime for f in (lib / '.quiet' / 'meta').rglob('*') if f.is_file()] if (lib / '.quiet' / 'meta').is_dir() else []
+    if start and meta and max(meta) > start:
+        # The last metadata write of the run (a first open ends by writing every note's shard):
+        # timed from the files, so it holds behind a lock screen too.
+        res['meta_written'] = round((max(meta) - start) * 1e3, 2)
     if start and 'window_epoch' in seen:
         res['window'] = round((seen['window_epoch'] - start) * 1e3, 2)
         res['bounds'] = seen['bounds']
@@ -282,15 +305,19 @@ def main():
     ap.add_argument('--idle-seconds', type=float, default=3, help='CPU is averaged over the last seconds of each run')
     ap.add_argument('--pause', type=float, default=1.5, help='seconds between runs')
     ap.add_argument('--park', choices=['edge', 'sliver'], default='sliver', help='sliver (default): past the outer edge, 24 pt showing; edge: the whole window against it')
-    ap.add_argument('--sample', type=int, default=0, help='seconds of `sample` profile from launch, to <run>/sample.txt')
+    ap.add_argument('--sample', type=int, default=0, help='seconds of `sample` profile, to <run>/sample.txt')
+    ap.add_argument('--sample-at', type=float, default=0, help='start the profile this many seconds after launch')
+    ap.add_argument('--seconds', type=float, default=0, help='run each scenario this long instead of its own time')
     ap.add_argument('--footprint', action='store_true', help='save `footprint -p` at the end of each run to <run>/footprint.txt')
     ap.add_argument('--allocs', action='store_true', help='log Metal textures and buffers of 1 MB or more with their stacks (qperf alloc lines)')
+    ap.add_argument('--malloc-stacks', action='store_true', help='MallocStackLogging, and `malloc_history -allBySize` at the end to <run>/malloc_history.txt')
+    ap.add_argument('--arg', action='append', default=[], help='an extra argument for the app (repeatable), e.g. a -Default value for this process only')
     ap.add_argument('--check', action='store_true', help='launch the first build once on an empty library and print where its window is')
     ap.add_argument('scenarios', nargs='*', choices=sorted(SCENARIOS))
     args = ap.parse_args()
     apps = [a.split('=', 1) for a in args.app]
     args.out.mkdir(parents=True, exist_ok=True)
-    tools = dict(dylib=tool(args.out, 'qperf.dylib', 'qperf.m', ['-dynamiclib', '-fobjc-arc', '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore']),
+    tools = dict(dylib=tool(args.out, 'qperf.dylib', 'qperf.m', ['-dynamiclib', '-fobjc-arc', '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface']),
                  winguard=tool(args.out, 'winguard', 'winguard.m', ['-fobjc-arc', '-framework', 'Cocoa']),
                  thumbdiff=tool(args.out, 'thumbdiff', 'thumbdiff.c', []))
     usage = Usage()
@@ -327,7 +354,7 @@ def main():
                     r['run'] = i
                     with results.open('a') as f:
                         f.write(json.dumps(r) + '\n')
-                    brief = {k: r.get(k) for k in ('window', 'first_present', 'content', 'footprint_mib', 'idle_cpu_pct')}
+                    brief = {k: r.get(k) for k in ('window', 'first_present', 'content', 'meta_written', 'footprint_mib', 'idle_cpu_pct')}
                     print(name, label, i, json.dumps(brief), flush=True)
                     if sc['mode'] == 'first':
                         shutil.rmtree(lib.parent, ignore_errors=True)

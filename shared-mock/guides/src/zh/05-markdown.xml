@@ -10,7 +10,7 @@
 <tr><td><p>表格、任务列表、删除线</p></td><td><p>GFM，即 GitHub 带火的扩展语法</p></td></tr>
 <tr><td><p>front matter</p></td><td><p>一种约定：文件开头两行 <code>---</code> 之间的 YAML。Quiet 原样保留，不显示在页面上。</p></td></tr>
 <tr><td><p>公式</p></td><td><p>一种约定：写在 <code>$</code> 或 <code>$$</code> 之间的 LaTeX</p></td></tr>
-<tr><td><p>Mermaid 图表</p></td><td><p>一种约定：语言写成 <code>mermaid</code> 的代码块。Quiet 把它当作普通代码块显示，原样保存；GitHub、Obsidian 会把它画成图。</p></td></tr>
+<tr><td><p>Mermaid 图表</p></td><td><p>一种约定：语言写成 <code>mermaid</code> 的代码块。Quiet 会把它画成图（和 GitHub、Obsidian 一样）；文件里仍是标准代码块，在不支持的编辑器里显示为代码。</p></td></tr>
 </tbody></table>
 <h1>在任何页面里打 Markdown</h1><p>不管是不是 Markdown 页面，输入下面这些标记都会即时排版。除非另有说明，都是在行首输入标记再加一个空格。</p>
 <table><colgroup><col width="310"/><col width="380"/></colgroup><tbody>
@@ -18,6 +18,6 @@
 </tbody></table>
 <h2>全角写法</h2><p>用中文输入法时不用切换到半角：<code>＃</code>、<code>－</code>、<code>＋</code>、<code>＊</code>、<code>＞</code>、<code>》</code>、<code>｜</code> 和 <code>1．</code>、<code>1。</code> 与对应的半角符号效果相同；<code>——</code> 变成无序列表，<code>【】</code> 变成任务，<code>···</code> 或 <code>｀｀｀</code> 变成代码块；在空行输入 <code>、</code> 会打开斜杠菜单。</p>
 <p>转换后立刻按 <code>⌘ Z</code>，可以撤销转换、保留原样输入的字符。</p>
-<h1>导出为 Markdown</h1><p>任何文档都能导出成 Markdown：打开文档的“更多”菜单，或右键点击侧栏中的条目，选择下载格式。</p><grid><column width-ratio="0.5"><h3>仅文本</h3><p>导出单个 Markdown 文件，不复制图片和附件。</p></column><column width-ratio="0.5"><h3>所有内容</h3><p>导出 Markdown 文件和一个资源文件夹。图片和附件以相对路径链接。</p></column></grid>
+<h1>导出为 Markdown</h1><p>任何文档都能导出成 Markdown：打开文档的“更多”菜单，或右键点击侧栏中的条目，选择下载格式。</p><grid><column width-ratio="0.5"><h3>仅文本</h3><p>导出单个 Markdown 文件，不复制图片和附件。</p></column><column width-ratio="0.5"><h3>所有内容</h3><p>导出 Markdown 文件和一个资源文件夹。图片和附件以相对路径链接。</p></column></grid><h1>转换格式</h1><p>想把文档彻底变成 Markdown 文件，或把 Markdown 文件变成 Quiet 文档，在侧栏右键点击它，选择“转换为 Markdown”或“转换为 Quiet 文档”。它的位置、置顶和历史版本都保留，指向它的链接会跟着新文件走。另一种格式存不下的内容（比如颜色、分栏）会先列出来，确认后再转换。原文件会移到回收站。</p>
 <p>有些富文本排版在 Markdown 中没有完全对应的写法：</p><table><colgroup><col width="220"/><col width="470"/></colgroup><tbody><tr><td><p>高亮块</p></td><td><p>以高亮块图标开头的引用</p></td></tr><tr><td><p>公式</p></td><td><p>用美元符号包裹的 LaTeX</p></td></tr><tr><td><p>表格</p></td><td><p>用竖线分隔的表格；单元格中的多个段落用换行分隔</p></td></tr><tr><td><p>分栏</p></td><td><p>各栏内容依次排列，而不是并排</p></td></tr><tr><td><p>颜色和精细排版</p></td><td><p>无法全部保留；在意外观时，请导出 PDF</p></td></tr></tbody></table>
 <hr/><p>下一篇：{{doc:boards}}。</p>

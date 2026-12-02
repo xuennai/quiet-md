@@ -441,6 +441,8 @@ pub struct Table {
     pub header_rows: usize,
     /// The first column is a header column (标题列).
     pub header_col: bool,
+    /// 表注: one free-text line above the table, never numbered.
+    pub caption: Option<String>,
     /// A full rows × columns grid; slots hidden under a merged cell hold
     /// [`TableCell::covered`] (DocxXML simply omits them).
     pub rows: Vec<Vec<TableCell>>,
@@ -759,8 +761,7 @@ pub enum BlockKind {
     Ordered { seq: Option<u32> },
     Todo { done: bool },
     /// `show_code`: a Mermaid block shows its source instead of the diagram
-    /// (`view="code"`). Kept for a future renderer: the app draws no diagrams
-    /// yet, so every Mermaid block shows its code.
+    /// (`view="code"`; the diagram is the default, see src/mermaid.rs).
     Code { lang: String, caption: Option<String>, wrap: bool, show_code: bool },
     Quote,
     Callout {
@@ -1253,7 +1254,7 @@ mod tests {
         let rows = (0..nr)
             .map(|r| (0..nc).map(|c| TableCell { blocks: vec![Block::text(&format!("{r}{c}"))], ..TableCell::empty() }).collect())
             .collect();
-        Table { col_widths: vec![100.; nc], header_rows: 0, header_col: false, rows }
+        Table { col_widths: vec![100.; nc], header_rows: 0, header_col: false, caption: None, rows }
     }
 
     fn text(t: &Table, r: usize, c: usize) -> String {

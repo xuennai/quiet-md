@@ -815,6 +815,34 @@ impl R<'_> {
             }
         });
         let (scroll, bar) = ed.tables.hscroll.borrow_mut().entry(id).or_insert_with(|| (ScrollHandle::new(), Default::default())).clone();
+        // 表注: one centred line above the table, as wide as the grid, like an
+        // image description under its image. Inline formulas render unless the
+        // field is being typed in. An empty one only shows while the table is
+        // selected or its caption edited, so it never outshines the table.
+        let caption_text = t.caption.as_deref().unwrap_or_default();
+        let caption_active = !ed.read_only && (whole || caret_in || sel.is_some() || ed.caption_is_editing(id));
+        let show_caption = root && (!caption_text.trim().is_empty() || caption_active);
+        let caption_row = (show_caption && !self.ghost)
+            .then(|| ed.caption_field(id))
+            .flatten()
+            .map(|_| {
+                div()
+                    .id(("table-caption", id.0))
+                    .w_full()
+                    .flex()
+                    .mb(px(6.))
+                    .font_family(theme::DOC_UI_FONT)
+                    .child(ed.caption_view(id, super::caption::CaptionKind::Table, BAR + total, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|e, _, _, cx| {
+                            cx.stop_propagation();
+                            e.core.clear_block_sel();
+                            e.menu = None;
+                            cx.notify();
+                        }),
+                    )
+            });
         div()
             .flex()
             .child(
@@ -836,7 +864,7 @@ impl R<'_> {
                             .pb(px(12.))
                             .overflow_x_scroll()
                             .track_scroll(&scroll)
-                            .child(grid),
+                            .child(div().flex().flex_col().w(px(BAR + total)).when_some(caption_row, |d, c| d.child(c)).child(grid)),
                     )
                     .child(edges.absolute().top_0().left_0().size_full())
                     // In the 12 below the cells, under the text column.

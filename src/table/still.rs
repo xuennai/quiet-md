@@ -37,7 +37,8 @@ enum Mark {
     Text(Point<Pixels>, Pixels, ShapedLine),
     /// Wrapped lines (a tall row's text), clipped to the cell.
     Wrapped(Point<Pixels>, Pixels, Rc<Vec<WrappedLine>>, Bounds<Pixels>),
-    Glyph(Bounds<Pixels>, SharedString, Hsla),
+    /// An icon, turned by an angle (radians) about its centre.
+    Glyph(Bounds<Pixels>, SharedString, Hsla, f32),
 }
 
 impl Thumb {
@@ -100,7 +101,12 @@ impl RenderOnce for Grid {
                             let mut y = px(0.);
                             for l in lines.iter() { let _ = l.paint(o + *at + point(px(0.), y), *lh, TextAlign::Left, None, window, cx); y += l.size(*lh).height; }
                         }),
-                        Mark::Glyph(b, path, color) => { let _ = window.paint_svg(Bounds::new(o + b.origin, b.size), path.clone(), None, TransformationMatrix::unit(), *color, cx); }
+                        Mark::Glyph(b, path, color, turn) => {
+                            let b = Bounds::new(o + b.origin, b.size);
+                            let sf = window.scale_factor();
+                            let m = if *turn == 0. { TransformationMatrix::unit() } else { TransformationMatrix::unit().translate(b.center().scale(sf)).rotate(radians(*turn)).translate(b.center().scale(-sf)) };
+                            let _ = window.paint_svg(b, path.clone(), None, m, *color, cx);
+                        }
                     }
                 }
             });
@@ -140,9 +146,10 @@ impl Pen<'_> {
     fn frame(&mut self, b: Bounds<Pixels>, bg: Hsla, edge: Hsla, r: Pixels) { self.marks.push(Mark::Quad(quad(b, r, bg, px(self.k), edge, BorderStyle::Solid))); }
     /// A grid line: `w` × `h` at (x, y).
     fn rule(&mut self, x: Pixels, y: Pixels, w: Pixels, h: Pixels, c: Hsla) { self.fill(Bounds::new(point(x, y), size(w, h)), c, px(0.)); }
-    fn glyph(&mut self, name: &str, x: Pixels, y_mid: Pixels, sz: f32, c: Hsla) {
+    fn glyph(&mut self, name: &str, x: Pixels, y_mid: Pixels, sz: f32, c: Hsla) { self.glyph_turned(name, x, y_mid, sz, c, 0.) }
+    fn glyph_turned(&mut self, name: &str, x: Pixels, y_mid: Pixels, sz: f32, c: Hsla, turn: f32) {
         let sz = self.s(sz);
-        self.marks.push(Mark::Glyph(Bounds::new(point(x, y_mid - sz / 2.), size(sz, sz)), SharedString::from(format!("icons/{name}.svg")), c));
+        self.marks.push(Mark::Glyph(Bounds::new(point(x, y_mid - sz / 2.), size(sz, sz)), SharedString::from(format!("icons/{name}.svg")), c, turn));
     }
     fn run(len: usize, weight: FontWeight, color: Hsla) -> TextRun {
         let mut f = font(crate::theme::DOC_UI_FONT);
@@ -325,7 +332,7 @@ fn lay_out(th: &Thumb, heights: &[f32], k: f32, room: Size<Pixels>, window: &Win
         let ty = crate::settings::label(f.ty.label()).to_string();
         let tw = p.shape(&ty, text_xs(), FontWeight::NORMAL, Theme::text_placeholder()).width;
         if nw + s(6.) + tw <= room_ { p.text(&ty, x0 + pad + nw + s(6.), mid, tw + hair, text_xs(), FontWeight::NORMAL, Theme::text_placeholder()); }
-        if let Some(desc) = sorted { p.glyph(if desc { "caret-down" } else { "caret-up" }, x1 - pad - s(12.), mid, 12., Theme::primary()); }
+        if let Some(desc) = sorted { p.glyph_turned("arrow-right", x1 - pad - s(12.), mid, 12., Theme::primary(), grid::sort_turn(desc)); }
         p.rule(x1 - hair, px(0.), hair, hdr_h, line());
     }
     // the add-field column after the last one

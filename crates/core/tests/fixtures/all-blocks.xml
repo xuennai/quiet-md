@@ -84,7 +84,7 @@
     </blockquote>
   </column>
 </grid>
-<table>
+<table caption="表注 $x^2$ &amp; 说明">
   <colgroup><col width="120"/><col width="80"/><col width="100"/></colgroup>
   <thead>
     <tr><th background-color="light-gray"><p>A</p></th><th><p>B</p></th><th><p>C</p></th></tr>

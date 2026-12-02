@@ -1,0 +1,13 @@
+{
+  "fermaid": {
+    "repository": "https://github.com/tenyi/fermaid",
+    "version": "0.5.1",
+    "commit": "a92da98d33bb7d086d19b295b0c5f77f0d66be1f"
+  },
+  "pele": {
+    "repository": "https://github.com/obsidianmd/pele",
+    "version": "1.13.0",
+    "commit": "3a2f075ee0c3d914f0fad3545fc0f193693975ac"
+  },
+  "mermaid_syntax": "12.2.0"
+}

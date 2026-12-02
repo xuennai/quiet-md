@@ -6,7 +6,7 @@ use super::overlays::at;
 use super::view::{Editor, Menu};
 use crate::model::*;
 use crate::editor_ui::{TipExt, ToastKind, icon};
-use crate::design::{Button, ButtonSize, Field, FieldSize, MenuItem, Popover, Separator, color};
+use crate::design::{Button, ButtonSize, Field, FieldSize, MenuItem, MenuLabel, MenuSeparator, Popover, Separator, color};
 use gpui::{prelude::FluentBuilder, *};
 use regex::Regex;
 use std::ops::Range;
@@ -70,6 +70,11 @@ fn is_email(s: &str) -> bool {
 /// `lU(e, true, true)`: the whole input is a link (enables 确认).
 pub fn is_link_input(s: &str) -> bool {
     (!is_data(s) && EMAIL_FULL.is_match(s)) || INPUT_RE.is_match(s)
+}
+
+/// `#heading`: a link to a heading of this page.
+pub fn is_anchor_input(s: &str) -> bool {
+    s.len() > 1 && s.starts_with('#')
 }
 
 /// `gU`: the text contains something URL-like.
@@ -235,7 +240,33 @@ impl Editor {
 
     pub(super) fn link_input_ok(&self, cx: &App) -> bool {
         let link = self.link_field.read(cx).text.trim();
-        is_link_input(link) || self.keeps_file_link(link)
+        is_link_input(link) || is_anchor_input(link) || self.keeps_file_link(link)
+    }
+
+    /// The heading a `#…` link names: its id, text and anchor.
+    fn anchor_heading(&self, link: &str) -> Option<(BlockId, String, String)> {
+        let id = crate::markdown::find_heading(&self.core.doc, link)?;
+        crate::markdown::heading_anchors(&self.core.doc).into_iter().find(|h| h.0 == id)
+    }
+
+    /// Headings of this page matching the `#…` being typed (本文标题).
+    fn anchor_candidates(&self, cx: &App) -> Vec<(BlockId, u8, String, String)> {
+        let t = self.link_field.read(cx).text.trim().to_string();
+        let Some(q) = t.strip_prefix('#') else { return vec![] };
+        let q = q.to_lowercase();
+        let level = |id: BlockId| match self.core.block(id).map(|b| &b.kind) { Some(BlockKind::Heading { level, .. }) => *level, _ => 1 };
+        crate::markdown::heading_anchors(&self.core.doc).into_iter()
+            .filter(|(_, text, slug)| !text.is_empty() && (text.to_lowercase().contains(&q) || slug.contains(&q)))
+            .take(8).map(|(id, text, slug)| (id, level(id), text, slug)).collect()
+    }
+
+    fn pick_anchor(&mut self, text: &str, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let only_link = matches!(self.menu, Some(Menu::Link { only_link: true, .. }));
+        if !only_link && self.link_text_field.read(cx).text.is_empty() {
+            self.link_text_field.update(cx, |f, cx| f.set_text(text, cx));
+        }
+        self.link_field.update(cx, |f, cx| f.set_text(&format!("#{slug}"), cx));
+        self.submit_link(window, cx);
     }
 
     /// A link to a file beside the document stays as written: `./` or `../`
@@ -249,20 +280,30 @@ impl Editor {
         let Some(Menu::Link { block, range, only_link }) = self.menu.clone() else { return };
         let link = self.link_field.read(cx).text.trim().to_string();
         let file = self.keeps_file_link(&link);
-        if !is_link_input(&link) && !file {
+        let anchor = is_anchor_input(&link);
+        if !is_link_input(&link) && !file && !anchor {
             return;
         }
+        // `#…`: a heading of this page, kept by its anchor — the first one
+        // offered when what was typed names none; with none offered it stays
+        // as typed.
+        let heading = if anchor { self.anchor_heading(&link).or_else(|| self.anchor_candidates(cx).into_iter().next().map(|(id, _, t, s)| (id, t, s))) } else { None };
         let (orig_text, orig_link) = self.link_ui.orig.clone();
         let mut text = if only_link { orig_text.clone() } else { self.link_text_field.read(cx).text.clone() };
         if text.is_empty() {
-            text = link.clone();
+            text = heading.as_ref().map_or_else(|| link.clone(), |h| h.1.clone());
         }
         self.close_link_panel(window, cx);
-        if text == orig_text && link == orig_link {
+        let url = match (&heading, anchor) {
+            (Some(h), _) => format!("#{}", h.2),
+            (None, true) => link.clone(),
+            _ if file => link.clone(),
+            _ => normalize(&link),
+        };
+        if text == orig_text && (link == orig_link || url == orig_link) {
             return;
         }
-        let url = if file { link.clone() } else { normalize(&link) };
-        if !file && !contains_url(&url) {
+        if !file && !anchor && !contains_url(&url) {
             return self.toast(crate::settings::tr("请输入有效的链接", "Enter a valid link"), cx);
         }
         self.core.sel = Selection { anchor: Pos::new(block, range.start), head: Pos::new(block, range.end) };
@@ -309,6 +350,7 @@ impl Editor {
         };
         let label = |t: &'static str| div().h(px(32.)).mr(px(8.)).flex().items_center().child(t);
         let ok = self.link_input_ok(cx);
+        let candidates = self.anchor_candidates(cx);
         let button = Button::primary("link-ok").sized(ButtonSize::Sm).label(crate::settings::text("确认")).ml(px(16.)).min_w(px(72.)).disabled(!ok)
             .when(ok, |d| d.on_click(cx.listener(|e, _, window, cx| e.submit_link(window, cx))));
         let rows = if only_link {
@@ -319,13 +361,25 @@ impl Editor {
                 .child(div().flex().flex_col().gap(px(10.)).child(label(crate::settings::text("文本"))).child(label(crate::settings::text("链接"))))
                 .child(div().flex().flex_col().gap(px(10.)).child(input("link-text-input", &self.link_text_field)).child(input("link-url-input", &self.link_field)))
         };
+        // Typing `#` offers this page's headings (本文标题) under the fields.
+        let anchors = (!candidates.is_empty()).then(|| {
+            let items = candidates.into_iter().enumerate().map(|(i, (_, level, text, slug))| {
+                let glyph = if level <= 6 { format!("heading-{level}") } else { "heading".into() };
+                let label = text.clone();
+                MenuItem::new(SharedString::from(format!("link-anchor-{i}"))).editor_icon(glyph).label(label)
+                    .on_click(cx.listener(move |e, _, window, cx| e.pick_anchor(&text, &slug, window, cx)))
+            });
+            div().px(px(4.)).pb(px(4.)).flex().flex_col()
+                .child(MenuSeparator::new())
+                .child(MenuLabel::new(crate::settings::tr("本文标题", "Headings in this document")))
+                .children(items)
+        });
         let el = Popover::new("link-panel")
-            .p(px(16.))
             .flex()
-            .items_end()
+            .flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(rows)
-            .child(button);
+            .child(div().p(px(16.)).flex().items_end().child(rows).child(button))
+            .children(anchors);
         Some(at(self.rel(point(x, bottom)), Anchor::TopLeft, el))
     }
 
@@ -548,7 +602,13 @@ impl Editor {
     }
 
     pub(super) fn follow_link(&mut self, url: String, cx: &mut Context<Self>) {
-        if url.starts_with("quiet-wiki:") || crate::paste::relative_link(&url) && !url.starts_with("www.") {
+        // A fragment jumps to a heading on this page, like the outline does.
+        if url.starts_with('#') {
+            match crate::markdown::find_heading(&self.core.doc, &url) {
+                Some(id) => self.go_to_heading(id, cx),
+                None => self.toast(crate::settings::tr("找不到这个标题", "Heading not found"), cx),
+            }
+        } else if url.starts_with("quiet-wiki:") || crate::paste::relative_link(&url) && !url.starts_with("www.") {
             cx.emit(super::view::EditorEvent::OpenRelative(url));
         } else if !open(cx, &normalize(&url)) { self.toast_kind(ToastKind::Info, not_opened(), cx); }
     }

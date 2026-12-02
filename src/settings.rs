@@ -140,6 +140,9 @@ pub struct Preferences {
     /// 外观 › 文档大纲 off: no heading outline (nor its button) beside the page.
     #[serde(default)]
     pub hide_outline: bool,
+    /// The sidebar hidden by hand (⌘\\ or its button): new main windows open with it hidden (#510).
+    #[serde(default)]
+    pub sidebar_closed: bool,
     /// 外观 › 界面字号: "small" or "large"; empty is the 13pt standard.
     pub ui_font: String,
     /// 外观 › 界面字体: the family the sidebar, menus and settings are drawn in
@@ -175,6 +178,15 @@ pub struct Preferences {
     /// or a top-level folder that is gone, is the first open top-level folder (2.8).
     #[serde(default, alias = "quick_note_root")]
     pub quick_note_folder: String,
+    /// 文档库 › 快速笔记 › 子文件夹: folders inside that one, `/`-separated, made when missing; empty: its top.
+    #[serde(default)]
+    pub quick_note_path: String,
+    /// 快速笔记 › 名称格式: the title a new quick note gets (`time::expand_date`); empty: untitled.
+    #[serde(default)]
+    pub quick_note_name: String,
+    /// 快速笔记 › 关闭时删除空白笔记: a quick note closed as it was made goes to the 回收站.
+    #[serde(default)]
+    pub quick_note_drop_empty: bool,
     /// 打字机模式 (typewriter.rs): the caret's line stays in the middle of the page.
     pub typewriter: bool,
     /// 段落聚焦 (typewriter.rs): the paragraph being written stays clear, the others fade.
@@ -217,7 +229,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), doc_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], quick_note_folder: String::new(), typewriter: false, paragraph_focus: false }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), doc_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, typewriter: false, paragraph_focus: false }
     }
 }
 
@@ -1480,8 +1492,8 @@ impl Workspace {
         let bar_button = |id: &'static str, glyph: &'static str| Button::ghost(id).icon(glyph).no_drag();
         div().flex().items_center().ml(px(4.)).gap(px(crate::app::HEADER_ACTIONS_GAP))
             .child(bar_button("settings-collapse", "sidebar")
-                .tip(if open { tr("收起侧栏", "Hide sidebar") } else { tr("展开侧栏", "Show sidebar") }, Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
-                .on_click(cx.listener(|w, _, _, cx| { w.sidebar_open = !w.sidebar_open; cx.notify(); })))
+                .tip(if open { tr("收起侧栏", "Hide sidebar") } else { tr("展开侧栏", "Show sidebar") }, Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
+                .on_click(cx.listener(|w, _, _, cx| { let open = !w.sidebar_open; w.set_sidebar(open, cx); })))
             // no 返回 beside it: it sits where the document sidebar's 添加文件夹 does, and that hides
             // with the sidebar too, so the toggle stays the only thing by the traffic lights (Esc goes back)
             .into_any_element()
@@ -1769,8 +1781,19 @@ impl Workspace {
         // A new folder is made in the system's own open panel (its 新建文件夹 button), not here.
         folders.push(row(tr("添加文件夹", "Add a folder"), Some(tr("原位使用电脑上的文件夹，直接编辑里面的文件，显示在侧栏里；要新的文件夹，在选择窗口里新建。", "Uses a folder on your computer where it is, editing its files directly, and shows it in the sidebar; for a new one, make it in the picker.").into()),
             button("open-folder", tr("添加…", "Add…")).on_click(cx.listener(|w, _, window, cx| w.open_folder_dialog(window, cx)))).into_any_element());
+        let field = |id: &'static str, f: &Entity<TextField>| Field::new(id).sized(FieldSize::Sm).w(px(200.)).child(div().flex_1().min_w_0().child(f.clone()));
+        let drop_empty = prefs().quick_note_drop_empty;
+        let quick = vec![
+            row(tr("子文件夹", "Subfolder"), desc(tr("放在快速笔记文件夹里的哪个文件夹，用 / 分隔，没有就新建。也可以用下面的日期代码。", "Where in the quick notes folder they go, separated by /; missing folders are made. The date codes below work here too.")),
+                field("quick-note-path", &self.quick_path_field)).into_any_element(),
+            row(tr("名称格式", "Name format"), desc(tr("新快速笔记的标题：YYYY 年、MM 月、DD 日、HH 时、mm 分、ss 秒，方括号里的文字原样保留。留空则不命名。", "The title a new quick note gets: YYYY year, MM month, DD day, HH hour, mm minute, ss second; text in [brackets] stays as written. Empty: untitled.")),
+                field("quick-note-name", &self.quick_name_field)).into_any_element(),
+            row(tr("关闭时删除空白笔记", "Remove empty notes on close"), desc(tr("什么都没写就关掉的快速笔记移到回收站。", "A quick note closed with nothing written in it goes to the Trash.")),
+                switch("pref-quick-drop-empty", drop_empty).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.quick_note_drop_empty = !p.quick_note_drop_empty, cx)))).into_any_element(),
+        ];
         div().w_full().flex().flex_col().gap(px(crate::design::geo().section_gap))
             .child(group("group-folders", Some(tr("文件夹", "Folders")), folders))
+            .child(group("group-quick-notes", Some(tr("快速笔记", "Quick notes")), quick))
             .child(group("group-library", None, vec![
                 row(tr("回收站", "Trash"), Some(crate::localized_format!("删除的文档保留 {} 天后自动清除。", "Deleted documents are kept for {} days.", self.store.trash_days()).into()),
                     button("open-trash", tr("打开", "Open")).on_click(cx.listener(|w, _, _, cx| w.show_view(View::Trash, cx)))).into_any_element(),
@@ -1818,32 +1841,28 @@ impl Workspace {
 /// 关于 › 项目主页: the source repository, opened in the 打开链接 browser.
 const REPO: &str = "https://github.com/s1dashu/quiet-md";
 
-/// The sidebar bar's 更新 pill, only while a new version is on offer:
-/// 更新 downloads it (the pill then fills with its progress), 重启更新
-/// installs it. Labels stay short: the bar keeps 72pt for it at the
-/// narrowest sidebar, and a longer one ellipsizes rather than clips.
+/// The 更新 pill in the window's header, only once a new version has
+/// downloaded and verified in the background (update.rs): one click restarts
+/// into it. Over the sidebar, beside its buttons; with the sidebar hidden, by
+/// the button that shows it again. Labels stay short: the bar keeps 72pt for
+/// it at the narrowest sidebar, and a longer one ellipsizes rather than clips.
 pub(crate) fn update_pill(cx: &mut Context<Workspace>) -> Option<AnyElement> {
     use crate::update::State;
     let state = crate::update::state(cx);
     let (label, tip) = match &state {
-        State::Available(m) => (tr("更新", "Update").to_string(), crate::localized_format!("下载 Quiet {}", "Download Quiet {}", m.version)),
-        State::Downloading(m) => (format!("{:.0}%", crate::update::progress(m) * 100.), crate::localized_format!("正在下载 {}…", "Downloading {}…", m.version)),
-        State::Ready(m, _) => (tr("重启更新", "Restart").to_string(), crate::localized_format!("重启后更新到 {}，打开的文档会先保存", "Restart into {}; open documents are saved first", m.version)),
+        State::Ready(m, _) => (tr("更新", "Update").to_string(), crate::localized_format!("重启后更新到 {}，打开的文档会先保存", "Restart into {}; open documents are saved first", m.version)),
         State::Installing(m) => (tr("即将更新", "Updating").to_string(), crate::localized_format!("Quiet 退出后安装 {}", "{} installs when Quiet quits", m.version)),
         _ => return None,
     };
-    let fill = if let State::Downloading(m) = &state { Some(crate::update::progress(m)) } else { None };
-    let busy = matches!(state, State::Downloading(_) | State::Installing(_));
+    let busy = matches!(state, State::Installing(_));
     Some(div().id("update-pill").no_drag().flex_shrink_1().min_w_0().h(px(24.)).px(px(10.)).relative().overflow_hidden().flex().items_center().justify_center().rounded_full()
         .text_size(px(theme::ui_font_small())).line_height(px(theme::ui_font_small() + 4.)).font_weight(FontWeight::MEDIUM)
         .when(!busy, |d| d.cursor_pointer().bg(crate::design::color::primary()).text_color(crate::design::color::primary_foreground()).hover(|s| s.opacity(0.9)))
         .when(busy, |d| d.bg(Theme::sidebar_hover()).text_color(Theme::text_caption()))
-        // Downloading: a fixed width (no jitter as the digits change), filled left
-        // to right behind a moving wave.
-        .when_some(fill, |d, f| d.w(px(56.)).child(ui::wave_fill(f, crate::design::color::primary().opacity(0.18))))
         .child(div().relative().min_w_0().truncate().child(label))
+        .children(crate::devtools::anchor_probe("update-pill"))
         .tip(&tip, None)
-        .on_click(move |_, _, cx| match &state { State::Available(_) => crate::update::download(cx), State::Ready(..) => crate::update::install(cx), _ => {} })
+        .on_click(move |_, _, cx| if let State::Ready(..) = &state { crate::update::install(cx) })
         .into_any_element())
 }
 
@@ -2090,6 +2109,7 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "切换为列表视图" => "Switch to list view",
         "当前列表暂无内容" => "Nothing here yet",
         "标题" => "Title",
+        "类型" => "Kind",
         "空白文档" => "Untitled",
         "退出" => "Exit",
         "退出批量操作" => "Exit selection mode",
@@ -2838,5 +2858,21 @@ mod tests {
         assert_eq!((p.ui_family.as_str(), p.doc_family.as_str(), p.ui_font.as_str()), ("", "", "large"));
         // …and 正文字号 follows the theme.
         assert_eq!(p.doc_size, "");
+    }
+}
+
+#[cfg(test)]
+mod prefs_tests {
+    use super::Preferences;
+
+    /// #510: preferences from before the sidebar was remembered open it; a hidden one is read back.
+    #[test]
+    fn sidebar_closed_is_remembered() {
+        let old: Preferences = serde_json::from_str("{\"theme\":\"craft\"}").unwrap();
+        assert!(!old.sidebar_closed);
+        let mut p = old.clone();
+        p.sidebar_closed = true;
+        let back: Preferences = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert!(back.sidebar_closed);
     }
 }

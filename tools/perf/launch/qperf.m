@@ -143,6 +143,20 @@ static void log_alloc(NSString *what, double mb) {
     }
     emit([NSString stringWithFormat:@"qperf alloc t=%.2f mb=%.1f %@ stack=%@", now_rel(), mb, what, [frames componentsJoinedByString:@" | "]]);
 }
+/// QPERF_ALLOCS also logs every IOSurface made in the process, whoever makes it (window
+/// backing stores, layers the system draws for views), by interposing IOSurfaceCreate.
+#import <IOSurface/IOSurface.h>
+static IOSurfaceRef qperf_IOSurfaceCreate(CFDictionaryRef props) {
+    IOSurfaceRef s = IOSurfaceCreate(props);
+    if (s && getenv("QPERF_ALLOCS"))
+        log_alloc([NSString stringWithFormat:@"iosurface %zux%zu fmt=%x", IOSurfaceGetWidth(s), IOSurfaceGetHeight(s), (unsigned)IOSurfaceGetPixelFormat(s)],
+                  IOSurfaceGetAllocSize(s) / 1048576.0);
+    return s;
+}
+__attribute__((used, section("__DATA,__interpose"))) static struct { const void *replacement, *original; } qperf_interpose[] = {
+    {(const void *)qperf_IOSurfaceCreate, (const void *)IOSurfaceCreate},
+};
+
 static void hook_device(id<MTLDevice> dev) {
     static BOOL done; if (done || !getenv("QPERF_ALLOCS")) return; done = YES;
     Class cls = [(NSObject *)dev class];
@@ -248,6 +262,12 @@ static void hook_frames(void) {
       method_setImplementation(m, imp_implementationWithBlock(^(NSWindow *self, NSPoint p) {
           if (pinned_kind(self)) { NSRect s = slot(self.frame.size); p = NSMakePoint(s.origin.x, NSMaxY(s)); }
           orig(self, sel, p); })); }
+    // No open or close animation: its scaled stand-in (0.9 to 1 of the size) is another window
+    // to the window server, and further inside the screen edge than the window.
+    { SEL sel = @selector(animationBehavior); Method m = class_getInstanceMethod(W, sel);
+      typedef NSWindowAnimationBehavior (*Fn)(id, SEL); Fn orig = (Fn)method_getImplementation(m);
+      method_setImplementation(m, imp_implementationWithBlock(^NSWindowAnimationBehavior(NSWindow *self) {
+          return pinned_kind(self) ? NSWindowAnimationBehaviorNone : orig(self, sel); })); }
     { SEL sel = @selector(center); Method m = class_getInstanceMethod(W, sel);
       typedef void (*Fn)(id, SEL); Fn orig = (Fn)method_getImplementation(m);
       method_setImplementation(m, imp_implementationWithBlock(^(NSWindow *self) {
@@ -269,6 +289,14 @@ static void hook_order(void) {
         if (!seen && mode != NSWindowOut && self.frame.size.width > 300) {
             seen = YES;
             NSScreen *s = self.screen;
+            // A window macOS counts as covered (behind the lock screen, say) is not drawn: no
+            // frames to time. Logged at the start and on every change, for run.py to flag the run.
+            NSWindow *w = self;
+            void (^log)(void) = ^{ emit([NSString stringWithFormat:@"qperf occlusion t=%.2f visible=%d", now_rel(),
+                                         (int)!!(w.occlusionState & NSWindowOcclusionStateVisible)]); };
+            [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidChangeOcclusionStateNotification object:w queue:nil
+                                                        usingBlock:^(NSNotification *n) { log(); }];
+            dispatch_async(dispatch_get_main_queue(), log);
             emit([NSString stringWithFormat:@"qperf order t=%.2f w=%.0f h=%.0f x=%.0f y=%.0f scale=%.1f fps=%ld", now_rel(), self.frame.size.width,
                   self.frame.size.height, self.frame.origin.x, self.frame.origin.y, s.backingScaleFactor, (long)s.maximumFramesPerSecond]);
         }

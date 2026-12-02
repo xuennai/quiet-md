@@ -170,9 +170,55 @@ Each change was measured with the same harness, the shipped 0.2.1 binary interle
 
 Four runs each for the 100 MB file, five for the note. The 100 MB file now opens 0.66 s sooner, ahead of 0.1.14's 1879 ms. The note is unchanged within noise. Memory did not change.
 
-What is left of target 1:
-- The file is still parsed on the main thread before the window opens.
-- It still takes 15 times its size in memory.
+### Big Markdown files are read and parsed off the main thread (target 1, second step)
+
+- **Before.** Opening a page read and parsed the whole file on the main thread (`try_open → load_for_edit`). A 100 MB file held the window back until it was parsed, and a click on it froze the window for as long.
+- **Change.** A Markdown page of 1 MB or more (`store::OFF_THREAD_BYTES`) is read and parsed on a background thread (`Store::markdown_load`, `MarkdownLoad::run`). The window meanwhile shows the page it had, or a quiet "Opening …" line in place of the editor. The page opens when the parse ends, unless another page was chosen meanwhile. What the page takes from the library (column widths, image paths) and the baseline it was read at are set on the main thread (`finish_markdown_load`). Smaller pages, boards, tables and iCloud placeholders open as before.
+- **Checked** with `tools/harness/big_open.py`, a 40 MB page in a devtools build:
+  - keys typed while it is read go to the page on screen;
+  - a page chosen meanwhile stays;
+  - the page open in two windows saves one edit once;
+  - a write by another program during the read is kept, and an edit after it saves without a conflict;
+  - quitting during the read leaves both files as they were.
+
+| 100 MB file | 0.2.1 | Parser fix | Off the main thread |
+|---|---:|---:|---:|
+| Window | 2243 (2218–2279) ms | 1604 (1583–1608) ms | **261** (241–265) ms |
+| First frame | 2455 (2416–2505) ms | 1817 (1805–1823) ms | **414** (397–429) ms |
+| Text shown | 2455 (2416–2505) ms | 1817 (1805–1823) ms | 1692 (1664–1694) ms |
+| Scrolls within 100 ms from | 2502 ms | 1752 ms | 1752 ms |
+| Longest main-thread wait for a scroll | 1795 (1739–1819) ms | 1142 (1064–1189) ms | **65** (53–70) ms |
+
+Interleaved, five runs each (scrolling three), 2026-12-02, data in `data/2026-12-02/async-open.jsonl`. The window now shows at once, and the app answers throughout. The text arrives at about the same time as with the parser fix alone: the parse is the same work, moved. Pages under 1 MB take the old path. Their launch and open times matched 0.2.1 in the window column (note 300 vs 316 ms, 1k notes 304 vs 302 ms). Their frame columns could not be retaken that night, because the screen had locked (see the harness notes below).
+
+What is left of target 1: the file still takes 15 times its size in memory.
+
+### A page's libraries are looked up only when it has a source to resolve (target 3, first step)
+
+Every parsed note looked up the libraries above it (`library_tops`, a `stat` per parent folder up to `/`) and the assets folder, even a note with no images or links to resolve. Both are now looked up the first time a note needs them (`sources_here`). On the first open of 10,000 notes, interleaved: text shown in 2097 (2066–2110) ms before, 1966 (1954–1989) ms after (`data/2026-12-01/ab-10k.jsonl`, builds `base` and `lazy`). Each build has three runs; the first run of each, a cold file cache at 1.1–1.7 s to the window, is left out.
+
+### Metadata shards are ordered, not each flushed to the disk (target 3, second step)
+
+- **Before.** Every metadata shard was written with `sync_all`, which on macOS is `F_FULLFSYNC`. That waits for the drive to empty its cache. A first open of 10,000 notes writes 64 shards and their folder: about 0.5 s in all in the 2026-12-01 A/B.
+- **Change.** A shard is synced with `F_BARRIERFSYNC` before it replaces the old one (`Flush::Ordered`). After a power cut each shard is old or new, never torn, without waiting for the cache.
+  - A write of more than two shards (a first open, an import, a migration) ends with one `F_FULLFSYNC` of their folder. On Apple storage that flushes the whole device's cache, so every shard ordered before it is on the disk when it returns.
+  - A pin, a move or a rename (one or two shards) stays ordered only.
+  - The FORMAT 5 to 6 migration's temporary folder is ordered too; the folder that receives it is still fully flushed after the rename.
+- **What it guarantees.** Each shard is old or new. A write of several stopped part way can leave some shards new and others old: it is not the whole write or nothing. The merged view reads that as it reads another device's half-arrived files. Test: `a_shard_write_stopped_part_way_leaves_each_shard_old_or_new`.
+- **Unchanged.** Documents, the 回收站, history, the FORMAT marker and migration plans keep `F_FULLFSYNC`. They are what a user would lose, and a library would be misread without them.
+
+| First open of 10,000 notes | Before | After |
+|---|---:|---:|
+| Window | 375 (365–382) ms | 371 (363–398) ms |
+| Last metadata write (`meta_written`) | 1360 (1338–1373) ms | **943** (924–965) ms |
+
+Interleaved, five runs each after a cold first one, 2026-12-02, data in `data/2026-12-02/durability.jsonl`. The screen was locked, so the time is from the files, not the frames; the text shows after the last shard is written. The 2026-12-01 A/B, with frames, had the same step, no sync at all: text shown at 1966 → 1461 ms.
+
+### Harness notes (2026-12-02)
+
+- **A locked screen covers every window**, and macOS then draws none of them. So a run behind the lock screen has window, CPU and memory numbers but no frame timings. qperf logs the window's occlusion state, and run.py flags such runs (`occluded`) and warns.
+- **No window animation.** On some opens macOS animates the window in, from a scaled stand-in about 0.9 to 1 times its size. The window server counts the stand-in as another window, further inside the screen edge, and winguard killed the app for it. Pinned windows now report `NSWindowAnimationBehaviorNone`.
+- **`meta_written`**: the time of the run's last metadata write, from the files' times. A first open ends by writing every note's shard, so this times the first open behind a lock screen too.
 
 ## Not measured yet
 

@@ -63,6 +63,9 @@ icu_locale_core = "2.4.0"
 # 画板's CPU renderer above a scene size (src/board/render_vello.rs), on every
 # platform; its frames are shown with GPUI's `Window::paint_pixels`.
 vello_cpu = { version = "=0.3.0", default-features = false, features = ["std", "u8_pipeline", "multithreading"] }
+# Mermaid code blocks drawn as diagrams (src/mermaid.rs), vendored (vendor/pele-rs/README.md):
+# the 13 diagram types Quiet drew before 0.2.0, each a feature of its own.
+pele-rs = { path = "vendor/pele-rs", default-features = false, features = ["flowchart", "sequence", "class", "state", "er", "gantt", "pie", "mindmap", "journey", "timeline", "git", "quadrantchart", "xychart"] }
 
 # The web build (wasm32, a live demo for the site) runs single-threaded on stable.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
@@ -98,7 +101,7 @@ gpui_linux = { path = "vendor/zed/crates/gpui_linux" }
 windows-registry = "0.5"
 # PDF and printing (printing.rs): WebView2, on the same `windows` as GPUI.
 webview2-com = "0.38"
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Memory", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.61", features = ["Networking_Connectivity", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Memory", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
 
 # GPUI is vendored from the Zed repository: an upstream snapshot plus our
 # patch series, kept in sync by tools/vendor-sync (vendor/PATCHES.md).

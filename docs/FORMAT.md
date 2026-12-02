@@ -32,6 +32,8 @@ Quiet.md/
     └── before-folders-4/   Pre-migration layout backup, removed after 30 days
 ```
 
+A document's right-click menu converts it between the two formats (`Store::convert`). The new file takes the old one's name, with a numbered suffix if that name is taken, and keeps the document's ID, so its place, settings and history stay with it. The old body is saved as a version and the old file goes to the trash as a separate page. Mentions, links and `[[…]]` naming the old file follow it to the new one, as for a rename. A folder's own document (`Plan/Plan.xml`) stays DocxXML; its child pages can each be converted on their own. Before converting to Markdown, the app lists what the file can't keep (`markdown::losses`, checked against what the writer and reader actually do). Going the other way, it warns if the file has front matter.
+
 The scanner recursively finds the files a folder shows (below), including files added in Finder. It skips names beginning with a dot, including `.quiet`, `.assets`, `.git` and `.obsidian`. Window dimensions belong to the device and live in local application data. Standalone whiteboards use official Excalidraw JSON and take their title from the filename. Older versions skip this extension. The write lock allows multiple app instances. It is local to the computer, in the application data folder (`quiet-md/locks/<library id>.lock`, the id in `format.json`, so every copy of the app and the CLI opening the folder share it), and is held briefly for each write: a lock inside the library would only sync to other devices and lock nothing there. A FORMAT 4 library also takes `.quiet/.lock`, which older versions use.
 
 ### What a folder shows
@@ -227,9 +229,10 @@ DocxXML is Feishu/Lark's XML document format. The canonical representation of ev
 These constructs extend DocxXML. Other tools may treat them as unknown elements or attributes.
 
 - `<countdown duration start-time notify color timing/>` stores a countdown. Cloud countdowns are widgets outside DocxXML.
-- A Mermaid diagram is a code block, `<pre lang="mermaid"><code>…</code></pre>`, so its source survives in any tool and Markdown export writes a ```` ```mermaid ```` fence. Quiet shows it as a code block for now; `view="code"` (the block shows its code rather than a diagram) is read and written unchanged, for a future renderer.
+- A Mermaid diagram is a code block, `<pre lang="mermaid"><code>…</code></pre>`, so its source survives in any tool and Markdown export writes a ```` ```mermaid ```` fence. Quiet draws the diagram; `view="code"` keeps showing the code instead.
 - `<time … is-whole-day="true">` stores an all-day reminder. The model has `isWholeDay`, but the original XML has no equivalent attribute. Without it, a reminder at 23:59 local time also counts as all-day.
 - Local images and attachments use `path="…"` where the cloud uses `token` / `href`. A video or file is represented by `<figure><source path=… name=…/></figure>`.
+- A table caption is the plain-text line in `<table caption="…">`, shown above the table. The cloud format has no table caption; a table without one writes no attribute, so older files read and write the same bytes.
 
 - An embedded whiteboard uses `<whiteboard type="excalidraw" height="360">{"elements":[…],"files":{…}}</whiteboard>`. Its body is XML-escaped scene JSON with one element per line, stable key order (`board/json.rs`) and deleted elements omitted. The height is the on-page height. On read, `board/restore.rs` repairs the scene. Unreadable JSON and other types (e.g. Feishu's `type="blank"`) are preserved verbatim as unknown elements.
 

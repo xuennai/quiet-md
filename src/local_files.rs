@@ -58,20 +58,35 @@ impl Workspace {
         let (md, other): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|p| is_markdown_path(p));
         if !other.is_empty() { self.import_paths(&other, None, true, window, cx); }
         if !dirs.is_empty() { self.add_folders(&dirs, window, cx); }
-        let mut last = None;
+        let (mut last, mut failed) = (None, false);
         for p in &md {
             match self.store.open_local(p) {
                 Ok(id) => last = Some(id),
-                Err(e) => self.show_toast_with(crate::design::Toast::new(ToastKind::Error, tr("打开文件失败", "Opening the file failed")).description(crate::settings::diagnostic(&e.to_string())), cx),
+                Err(e) => {
+                    failed = true;
+                    self.show_toast_with(crate::design::Toast::new(ToastKind::Error, tr("打开文件失败", "Opening the file failed")).description(crate::settings::diagnostic(&e.to_string())), cx);
+                }
             }
         }
         self.entries.set(self.store.list());
         self.sort();
+        let outside = last.as_ref().is_some_and(|id| self.entries.iter().any(|e| e.id == *id && e.meta.local()));
+        // Opened unseen for these files (#523): with nothing but files from outside the library it
+        // closes once theirs is up; anything it should show (a library page, a folder, an import, a
+        // failure's message) brings it into view.
+        let unseen = std::mem::take(&mut self.for_files);
+        let close = (unseen && outside && !failed && dirs.is_empty() && other.is_empty()).then(|| window.window_handle());
+        if unseen && close.is_none() && !crate::devtools::scripted() { window.activate_window(); }
         if let Some(id) = last {
-            if self.entries.iter().any(|e| e.id == id && e.meta.local()) {
+            if outside {
                 // This window is being updated: the others are looked through once it is done.
                 let opener = self.opener(window);
-                cx.defer(move |cx| crate::quick_note::show_document(id, opener, cx));
+                cx.defer(move |cx| {
+                    // The unseen window may show this page itself (the last one read, reopened):
+                    // it is going, so the page gets a window of its own regardless.
+                    if close.is_some() { crate::quick_note::open_document(Some(id), opener, cx) } else { crate::quick_note::show_document(id, opener, cx) }
+                    if let Some(h) = close { let _ = h.update(cx, |_, window, _| window.remove_window()); }
+                });
             } else { self.open(&id, window, cx); }
         }
         cx.notify();
@@ -169,16 +184,8 @@ impl Workspace {
         self.entries.set(self.store.list());
         self.sort();
         if self.try_open(&id, window, cx) && !anchor.is_empty() && let Some(ed) = &self.editor {
-            let key = anchor.to_lowercase();
             ed.update(cx, |e, cx| {
-                let mut found = None;
-                e.core.doc.for_each_block(|b| {
-                    if found.is_none() && matches!(b.kind, crate::model::BlockKind::Heading { .. }) {
-                        let label = b.text.text.trim().to_lowercase();
-                        if label == key || label.replace(' ', "-") == key { found = Some(b.id); }
-                    }
-                });
-                if let Some(id) = found { e.scroll_to_block(id, cx); }
+                if let Some(id) = crate::markdown::find_heading(&e.core.doc, &anchor) { e.scroll_to_block(id, cx); }
             });
         }
     }
@@ -228,6 +235,12 @@ impl Incoming {
         q.1.extend(links);
     }
 
+    /// Only Markdown files wait (no folder, link or other file): they may need no main window (#523).
+    pub fn only_markdown(&self) -> bool {
+        let q = self.0.borrow();
+        !q.0.is_empty() && q.1.is_empty() && q.0.iter().all(|p| is_markdown_path(p) && !p.fs_is_dir())
+    }
+
     /// Hand waiting files and links to the front main window, now and whenever more arrive.
     /// A link waits until the window has listed its folders: what it names may be in one.
     pub fn deliver(self, cx: &mut App) {
@@ -237,10 +250,16 @@ impl Incoming {
                 cx.update(|cx| {
                     let target = cx.active_window().and_then(|w| w.downcast::<Workspace>())
                         .or_else(|| cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>()));
-                    let Some(target) = target else { return };
+                    // No window at all (each closed, the app still running): Markdown files get an
+                    // unseen one to go through, anything else the main window (#523).
+                    let Some(target) = target else {
+                        if self.only_markdown() { crate::open_main_window_for_files(crate::devtools::scripted(), cx) } else { crate::open_main_window(false, None, cx) }
+                        return;
+                    };
                     let paths = std::mem::take(&mut self.0.borrow_mut().0);
                     let _ = target.update(cx, |w, window, cx| {
-                        window.activate_window();
+                        // a script never takes the keyboard or the front
+                        if !w.for_files && !crate::devtools::scripted() { window.activate_window(); }
                         if !paths.is_empty() { w.open_paths(&paths, window, cx); }
                         if w.store.loading() { return }
                         for link in std::mem::take(&mut self.0.borrow_mut().1) { w.open_link(&link, window, cx); }
@@ -255,6 +274,26 @@ impl Incoming {
 
 #[cfg(test)]
 mod tests {
+    /// #523: started for Markdown files alone, the main window can stay unseen; a folder, a link or
+    /// another file needs it.
+    #[test]
+    fn only_markdown_files_need_no_main_window() {
+        let dir = std::env::temp_dir().join(format!("incoming-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let q = |paths: &[&str], links: &[&str]| {
+            let i = super::Incoming::default();
+            i.0.borrow_mut().0.extend(paths.iter().map(|p| if p.is_empty() { dir.clone() } else { std::path::PathBuf::from(p) }));
+            i.0.borrow_mut().1.extend(links.iter().map(|l| l.to_string()));
+            i.only_markdown()
+        };
+        assert!(q(&["/notes/a.md", "/notes/b.markdown"], &[]));
+        assert!(!q(&[], &[]));
+        assert!(!q(&["/notes/a.md", ""], &[]), "a folder goes to the main window");
+        assert!(!q(&["/notes/a.md"], &["quietmd://open?path=x"]));
+        assert!(!q(&["/notes/a.pdf"], &[]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn programs_only_show() {
         for p in ["a/报告.pdf", "幻灯片.PPTX", "页.html", "表.xlsx"] { assert!(!super::runs_program(std::path::Path::new(p)), "{p}"); }

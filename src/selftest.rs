@@ -413,8 +413,9 @@ impl Run {
     }
 
     /// 检查更新 against a local server: the manifest is read and validated,
-    /// the package downloads, and the release key turns down its signature
-    /// (made with a throwaway key, which does verify it).
+    /// the package downloads at once, and the release key turns down its
+    /// signature (made with a throwaway key, which does verify it), so nothing
+    /// is staged.
     async fn update(&mut self) -> Step {
         let platform = crate::update::platform().ok_or("no update platform")?;
         let name = crate::update::package_name(UPDATE_VERSION, platform);
@@ -424,22 +425,16 @@ impl Run {
         crate::update::redirect(url, dir.clone());
         self.cx.update(|cx| crate::update::check(true, cx));
         let mut state = crate::update::State::Idle;
-        self.until("the manifest", 20, |_, _, cx| { state = crate::update::state(cx); !matches!(state, crate::update::State::Checking | crate::update::State::Idle) }).await?;
+        self.until("the download", 50, |_, _, cx| { state = crate::update::state(cx); !matches!(state, crate::update::State::Checking | crate::update::State::Idle | crate::update::State::Downloading(_)) }).await?;
         match &state {
-            crate::update::State::Available(m) if m.version == UPDATE_VERSION => {}
-            s => return Err(format!("check ended in {s:?}")),
-        }
-        self.cx.update(crate::update::download);
-        self.until("the download", 30, |_, _, cx| { state = crate::update::state(cx); !matches!(state, crate::update::State::Downloading(_) | crate::update::State::Available(_)) }).await?;
-        match &state {
-            // Turned down twice: the second download goes past caches.
-            crate::update::State::Failed(e) if e.contains("signature") => {}
+            // Turned down twice (the second download goes past caches), at the full size.
+            crate::update::State::Failed(e) if e.ends_with("(signature)") => {}
             s => return Err(format!("a package signed by another key ended in {s:?}")),
         }
-        let bytes = std::fs::read(dir.join(format!("{name}.part"))).map_err(|e| format!("downloaded package: {e}"))?;
-        if bytes != UPDATE_PACKAGE { return Err("the downloaded package differs from the served one".into()) }
+        let staged = dir.join(UPDATE_VERSION);
+        if std::fs::read_dir(&staged).is_ok_and(|mut d| d.next().is_some()) { return Err(format!("the rejected package was kept in {}", staged.display())) }
         let key = minisign_verify::PublicKey::from_base64(UPDATE_KEY).map_err(|e| e.to_string())?;
-        if !crate::update::signed(&bytes, &signature, &name, &key) { return Err("the test key does not verify the package".into()) }
+        if !crate::update::signed(UPDATE_PACKAGE, &signature, &name, &key) { return Err("the test key does not verify the package".into()) }
         Ok(())
     }
 

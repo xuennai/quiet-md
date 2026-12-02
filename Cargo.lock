@@ -4012,6 +4012,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pele-rs"
+version = "0.6.0"
+
+[[package]]
 name = "peniko"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4492,6 +4496,7 @@ dependencies = [
  "minisign-verify",
  "miniz_oxide 0.9.1",
  "objc",
+ "pele-rs",
  "png 0.18.1",
  "quick-xml 0.37.5",
  "raw-window-handle",

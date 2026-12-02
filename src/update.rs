@@ -1,14 +1,24 @@
 //! 自动更新. A copy installed from a release package reads
 //! `https://download.quiet.md/latest/update-<platform>.json` (written last by
 //! scripts/publish-downloads.sh) 10s after launch and every 12h while
-//! 自动检查更新 is on; 检查更新… asks at once. Nothing is downloaded until the
-//! user asks: the package is fetched with `curl`, its minisign signature checked
-//! against packaging/update-key.pub (the trusted comment must be the package's
-//! own file name, so an old signed package cannot pose as a newer version),
-//! and on macOS the unpacked app must also carry this copy's code signature
-//! team. 重启以更新 quits through the usual save path; a detached helper waits
-//! for this process to exit, then swaps the bundle (macOS) or runs the Inno
-//! installer silently (Windows), or replaces the AppImage (Linux), then restarts.
+//! 自动检查更新 is on; 检查更新… asks at once. A newer version downloads in the
+//! background without a word (no progress, no toast): the package is fetched
+//! with `curl`, its minisign signature checked against packaging/update-key.pub
+//! (the trusted comment must be the package's own file name, so an old signed
+//! package cannot pose as a newer version), and on macOS the unpacked app must
+//! also carry this copy's code signature team. Only then does the sidebar's
+//! 更新 pill appear; one click quits through the usual save path and a detached
+//! helper waits for this process to exit, then swaps the bundle (macOS) or runs
+//! the Inno installer silently (Windows), or replaces the AppImage (Linux), then
+//! restarts.
+//!
+//! Staging (`updates/<version>/`): the verified package and its manifest stay
+//! across launches, so a later launch shows the pill at once, even offline,
+//! and nothing downloads twice; a launch removes versions it no longer needs.
+//! A failed download stays quiet and is tried again later ([`backoff`]); a
+//! package that fails verification is deleted. The automatic check skips a
+//! metered or offline connection (`network`). With 自动检查更新 off, 检查更新…
+//! does the same once: download quietly, then the pill.
 //!
 //! The manifest itself is not signed, so what it may say is narrowed (#41): the
 //! package must come from download.quiet.md over HTTPS (redirects included), and
@@ -41,7 +51,7 @@ const BASE: &str = "https://download.quiet.md/latest";
 const PACKAGES: &str = "https://download.quiet.md/";
 const KEY: &str = match option_env!("QUIET_MD_UPDATE_PUBKEY") { Some(k) => k, None => include_str!("../packaging/update-key.pub") };
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, serde::Serialize)]
 pub struct Manifest {
     pub version: String,
     pub url: String,
@@ -57,7 +67,9 @@ pub enum State {
     Unsupported,
     Checking,
     Current,
+    /// On offer, not fetched: only a required update's banner passes through here.
     Available(Manifest),
+    /// Fetched in the background; only 关于 and a required update's banner say so.
     Downloading(Manifest),
     /// Verified package: the new `.app`, Windows installer, or Linux AppImage.
     Ready(Manifest, PathBuf),
@@ -66,9 +78,11 @@ pub enum State {
     Failed(String),
 }
 
-/// `last`: when the latest automatic check started. `forced`: what the
+/// `last`: when the latest automatic check started; `next`: when the next is
+/// due (12h on, sooner after `failures` in a row: [`backoff`]); `busy`: a
+/// package is being fetched (behind a staged one, too). `forced`: what the
 /// signed policy requires of this copy; `policy_last` / `policy_busy`: its check.
-pub struct Updater { pub state: State, told: Option<String>, last: Option<web_time::Instant>, forced: Option<Forced>, policy_last: Option<web_time::Instant>, policy_busy: bool }
+pub struct Updater { pub state: State, last: Option<web_time::Instant>, next: Option<web_time::Instant>, failures: u32, busy: bool, forced: Option<Forced>, policy_last: Option<web_time::Instant>, policy_busy: bool }
 impl Global for Updater {}
 
 pub fn state(cx: &App) -> State { cx.try_global::<Updater>().map_or(State::Idle, |u| u.state.clone()) }
@@ -78,14 +92,29 @@ fn set(state: State, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Starts the periodic check.
+/// How often the automatic check runs.
+const EVERY: Duration = Duration::from_secs(12 * 3600);
+
+/// The wait before trying again after `failures` failed checks or downloads
+/// in a row: 10 minutes, then longer, at most the usual 12h.
+fn backoff(failures: u32) -> Duration {
+    const STEPS: [u64; 5] = [10, 30, 60, 180, 720];
+    Duration::from_secs(60 * STEPS[(failures.max(1) as usize - 1).min(STEPS.len() - 1)])
+}
+
+/// Starts the periodic check, and shows a package an earlier launch staged.
 pub fn init(cx: &mut App) {
-    cx.set_global(Updater { state: State::Idle, told: None, last: None, forced: None, policy_last: None, policy_busy: false });
+    cx.set_global(Updater { state: State::Idle, last: None, next: None, failures: 0, busy: false, forced: None, policy_last: None, policy_busy: false });
+    let staged = cx.background_executor().spawn(async { if !supported() { return None } tidy(); staged() });
+    cx.spawn(async move |cx| {
+        let Some((m, path)) = staged.await else { return };
+        cx.update(|cx| if matches!(state(cx), State::Idle | State::Current) && !cx.global::<Updater>().busy { set(State::Ready(m, path), cx) });
+    }).detach();
     cx.spawn(async |cx| {
         cx.background_executor().timer(Duration::from_secs(10)).await;
         loop {
-            cx.update(|cx| if crate::settings::prefs().auto_update { check(false, cx) });
-            cx.background_executor().timer(Duration::from_secs(12 * 3600)).await;
+            cx.update(|cx| if crate::settings::prefs().auto_update && due(cx) { check(false, cx) });
+            cx.background_executor().timer(Duration::from_secs(60)).await;
         }
     }).detach();
     #[cfg(target_os = "macos")]
@@ -100,81 +129,123 @@ pub fn init(cx: &mut App) {
     }).detach();
 }
 
+fn due(cx: &App) -> bool {
+    let u = cx.global::<Updater>();
+    !u.busy && u.next.is_none_or(|t| web_time::Instant::now() >= t)
+}
+
 /// A window came to the front: check again if the last check is over an
 /// hour old, so a copy left open learns of a release within hours, not 12.
+/// Not while failures back off: the timer has those.
 pub fn check_if_stale(cx: &mut App) {
     let Some(u) = cx.try_global::<Updater>() else { return };
     // Before the first check (10s after launch) the timer has it.
-    if !crate::settings::prefs().auto_update || u.last.is_none_or(|t| t.elapsed() < Duration::from_secs(3600)) { return }
+    if !crate::settings::prefs().auto_update || u.busy || u.failures > 0 || u.last.is_none_or(|t| t.elapsed() < Duration::from_secs(3600)) { return }
     check(false, cx);
 }
 
-/// Asks the server for the newest version. `manual` (检查更新…) also reports
-/// failures and an up-to-date copy; the automatic check stays silent except
-/// for a toast, once per version, when there is something new.
+/// Asks the server for the newest version and fetches it in the background.
+/// `manual` (检查更新…) also reports failures and an up-to-date copy and goes
+/// ahead on a metered connection; the automatic check says nothing at all.
 pub fn check(manual: bool, cx: &mut App) {
     match state(cx) {
-        // A finished download waits for 重启以更新.
-        State::Checking | State::Downloading(_) | State::Ready(..) | State::Installing(_) => return,
+        State::Checking | State::Downloading(_) | State::Installing(_) => return,
+        // A staged package waits for its pill; the automatic check still looks for a newer one.
+        State::Ready(..) if manual => return,
         State::Unsupported if !manual => return,
         _ => {}
     }
-    if manual { set(State::Checking, cx); } else { cx.global_mut::<Updater>().last = Some(web_time::Instant::now()); }
-    let task = cx.background_executor().spawn(async { fetch_manifest() });
+    if cx.global::<Updater>().busy { return }
+    let now = web_time::Instant::now();
+    if manual { set(State::Checking, cx); } else { let u = cx.global_mut::<Updater>(); u.last = Some(now); u.next = Some(now + EVERY); }
+    let task = cx.background_executor().spawn(async move {
+        // Offline or metered: no request at all, and no failure counted.
+        let net = if manual { network::Net::Free } else { network::state() };
+        if net != network::Net::Free { return Ok(Err(net)) }
+        fetch_manifest().map(Ok)
+    });
     cx.spawn(async move |cx| {
         let result = task.await;
-        cx.update(|cx| {
-            let state = match result {
-                Ok(Some(m)) => State::Available(m),
-                Ok(None) => State::Current,
-                Err(Error::Unsupported) => State::Unsupported,
-                Err(Error::Failed(e)) if manual => State::Failed(e),
-                // A quiet retry at the next check; keep whatever was shown.
-                Err(Error::Failed(_)) => return,
-            };
-            if let State::Available(m) = &state && !manual && cx.global::<Updater>().told.as_ref() != Some(&m.version) {
-                cx.global_mut::<Updater>().told = Some(m.version.clone());
-                announce(&m.version, cx);
+        cx.update(|cx| match result {
+            Ok(Ok(Some(m))) => fetch(m, manual, cx),
+            Ok(Ok(None)) => {
+                { let u = cx.global_mut::<Updater>(); u.failures = 0; u.next = Some(web_time::Instant::now() + EVERY); }
+                if !matches!(state(cx), State::Ready(..)) { set(State::Current, cx) }
             }
-            set(state, cx);
+            Ok(Err(net)) => {
+                crate::logging::write(&format!("update check skipped: {net:?} connection"));
+                cx.global_mut::<Updater>().next = Some(web_time::Instant::now() + if net == network::Net::Metered { Duration::from_secs(3600) } else { Duration::from_secs(600) });
+            }
+            Err(Error::Unsupported) => set(State::Unsupported, cx),
+            Err(Error::Failed(e)) => {
+                crate::logging::write(&format!("update check failed: {e}"));
+                failed(cx);
+                if manual { set(State::Failed(e), cx) }
+            }
         });
     }).detach();
 }
 
-/// A toast in the front window: the version and the sidebar's 更新 pill.
-fn announce(version: &str, cx: &mut App) {
-    let t = crate::design::Toast::new(crate::ui::ToastKind::Info, crate::localized_format!("Quiet {} 已发布", "Quiet {} is available", version))
-        .description(crate::settings::tr("点侧栏顶部的「更新」安装", "Click Update at the top of the sidebar to install it"));
-    let window = cx.active_window().or_else(|| cx.windows().first().copied()).and_then(|w| w.downcast::<crate::app::Workspace>());
-    if let Some(w) = window { let _ = w.update(cx, |ws, _, cx| ws.show_toast_with(t, cx)); }
+/// One more failure in a row: the next automatic try waits longer.
+fn failed(cx: &mut App) {
+    let u = cx.global_mut::<Updater>();
+    u.failures += 1;
+    u.next = Some(web_time::Instant::now() + backoff(u.failures));
 }
 
 /// How much of `m` has arrived, 0–1, read off the partial file.
 pub fn progress(m: &Manifest) -> f32 {
     let Some(platform) = platform() else { return 0. };
-    let part = updates_dir().join(format!("{}.part", package_name(&m.version, platform)));
+    let part = updates_dir().join(&m.version).join(part_name(&package_name(&m.version, platform)));
     let got = std::fs::metadata(part).map_or(0, |d| d.len());
     if m.size == 0 { 0. } else { (got as f32 / m.size as f32).clamp(0., 1.) }
 }
 
-/// Downloads and verifies the version on offer.
+/// Downloads and verifies the version on offer (关于's 下载更新, a required update).
 pub fn download(cx: &mut App) {
     let State::Available(m) = state(cx) else { return };
-    set(State::Downloading(m.clone()), cx);
+    fetch(m, true, cx);
+}
+
+/// Fetches and stages `m` unless a package as new is staged already. Behind a
+/// staged package the pill stays until the newer one is ready. `manual`: a
+/// failure is reported, and the progress (关于, the banner) redrawn.
+fn fetch(m: Manifest, manual: bool, cx: &mut App) {
+    if let State::Ready(r, _) = state(cx) && !newer(&m.version, &r.version) { return }
+    if cx.global::<Updater>().busy { return }
+    cx.global_mut::<Updater>().busy = true;
+    if !matches!(state(cx), State::Ready(..)) { set(State::Downloading(m.clone()), cx) }
     // Redraw the progress (read off the partial file) while the download runs.
-    cx.spawn(async |cx| loop {
-        cx.background_executor().timer(Duration::from_millis(300)).await;
-        if !cx.update(|cx| if matches!(state(cx), State::Downloading(_)) { cx.refresh_windows(); true } else { false }) { break }
-    }).detach();
+    if manual {
+        cx.spawn(async |cx| loop {
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            if !cx.update(|cx| if matches!(state(cx), State::Downloading(_)) { cx.refresh_windows(); true } else { false }) { break }
+        }).detach();
+    }
     let task = cx.background_executor().spawn({ let m = m.clone(); async move { fetch_package(&m) } });
     cx.spawn(async move |cx| {
         let result = task.await;
-        cx.update(|cx| set(match result { Ok(path) => State::Ready(m, path), Err(e) => State::Failed(e) }, cx));
+        cx.update(|cx| {
+            cx.global_mut::<Updater>().busy = false;
+            let downloading = matches!(state(cx), State::Downloading(_));
+            match result {
+                Ok(path) => {
+                    { let u = cx.global_mut::<Updater>(); u.failures = 0; u.next = Some(web_time::Instant::now() + EVERY); }
+                    if !matches!(state(cx), State::Installing(_)) { set(State::Ready(m, path), cx) }
+                }
+                Err(e) => {
+                    crate::logging::write(&format!("update {}: {e}", m.version));
+                    failed(cx);
+                    if downloading { set(if manual { State::Failed(e) } else { State::Idle }, cx) }
+                }
+            }
+        });
     }).detach();
 }
 
 /// Hands the downloaded version to a helper that installs it once this
 /// process has exited, then quits (asking first if a document did not save).
+/// A failure says so in a toast with the way round it: the website.
 pub fn install(cx: &mut App) {
     let State::Ready(m, path) = state(cx) else { return };
     match start_installer(&path) {
@@ -186,8 +257,23 @@ pub fn install(cx: &mut App) {
             if let Some(f) = cx.global_mut::<Updater>().forced.as_mut() { f.error = Some(e) }
             cx.refresh_windows();
         }
-        Err(e) => set(State::Failed(e), cx),
+        Err(e) => {
+            crate::logging::write(&format!("update {} could not start: {e}", m.version));
+            set(State::Failed(e.clone()), cx);
+            install_failed(&e, cx);
+        }
     }
+}
+
+/// Where a copy that cannot update itself gets the new version.
+const WEBSITE: &str = "https://quiet.md";
+
+fn install_failed(e: &str, cx: &mut App) {
+    use crate::settings::tr;
+    let t = crate::design::Toast::new(crate::ui::ToastKind::Error, tr("无法完成更新", "Couldn't finish the update")).description(e.to_string())
+        .action(tr("下载新版本", "Download"), |_, cx| { crate::editor::open_link(cx, WEBSITE); }).close_button();
+    let window = cx.active_window().or_else(|| cx.windows().first().copied()).and_then(|w| w.downcast::<crate::app::Workspace>());
+    if let Some(w) = window { let _ = w.update(cx, |ws, _, cx| ws.show_toast_with(t, cx)); }
 }
 
 // ---- 强制更新
@@ -484,45 +570,146 @@ pub(crate) fn signed(bytes: &[u8], signature: &str, name: &str, key: &minisign_v
     minisign_verify::Signature::decode(signature).is_ok_and(|sig| sig.trusted_comment() == name && key.verify(bytes, &sig, false).is_ok())
 }
 
+/// One folder for every copy (macOS, Windows and Linux alike): what one copy
+/// staged, the next launch reuses. Each version in a folder of its own.
 fn updates_dir() -> PathBuf {
     if let Some((_, dir)) = REDIRECT.get() { return dir.clone() }
     let base = dirs::cache_dir().unwrap_or_else(fdl_core::vfs::temp_dir);
     if cfg!(target_os = "macos") { base.join("com.s1dashu.quietmd").join("updates") }
-    else if cfg!(target_os = "linux") { base.join("quiet.md").join("updates").join(fdl_core::vfs::process_id().to_string()) }
     else { base.join("quiet.md").join("updates") }
 }
 
-/// Downloads, checks the signature and (macOS) unpacks; the path to install.
-fn fetch_package(m: &Manifest) -> Result<PathBuf, String> {
+/// This process's partial download: copies running side by side never write
+/// into each other's.
+fn part_name(name: &str) -> String { format!("{name}.part-{}", fdl_core::vfs::process_id()) }
+
+/// The unpacked app (macOS) is this process's to move into place.
+#[cfg(target_os = "macos")]
+fn unpacked_name() -> String { format!("app-{}", fdl_core::vfs::process_id()) }
+
+/// Only this user may swap the package between its check and its install.
+fn private_dir(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)); }
+    Ok(())
+}
+
+/// `file` is `m`'s package: its size, and its signature by `key` under `name`.
+fn verified(file: &Path, m: &Manifest, name: &str, key: &minisign_verify::PublicKey) -> bool {
+    std::fs::metadata(file).is_ok_and(|d| d.len() == m.size) && std::fs::read(file).is_ok_and(|b| signed(&b, &m.signature, name, key))
+}
+
+/// Downloads (unless staged already, or `download` is false), checks the
+/// signature and (macOS) unpacks; the path to install. A package that fails
+/// is deleted.
+fn fetch_package(m: &Manifest) -> Result<PathBuf, String> { stage(m, true) }
+
+fn stage(m: &Manifest, download: bool) -> Result<PathBuf, String> {
     let platform = platform().ok_or("platform")?;
     let name = package_name(&m.version, platform);
-    let dir = updates_dir();
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    // Only this user may swap the package between its check and its install.
-    #[cfg(unix)]
-    { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)); }
-    let file = dir.join(&name);
-    let part = dir.join(format!("{name}.part"));
+    let dir = updates_dir().join(&m.version);
+    private_dir(&updates_dir())?;
     let failed = |what: &str| format!("{}: {what}", crate::settings::tr("更新包校验失败", "The update package failed verification"));
     let key = public_key().ok_or_else(|| failed("key"))?;
-    download_verified(m, &name, &key, &part)?;
-    std::fs::rename(&part, &file).map_err(|e| e.to_string())?;
+    let file = stage_package(m, &dir, &name, &key, download)?;
+    let discard = || { let _ = std::fs::remove_file(&file); let _ = std::fs::remove_file(dir.join("manifest.json")); };
     #[cfg(target_os = "macos")]
     {
-        let unpacked = dir.join("app");
-        run(Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(&file).arg(&unpacked))?;
-        // Quiet.app from 0.2.1 on; the zip keeps the old quiet.md.app so 0.2.0 and earlier still update.
-        let app = ["Quiet.app", "quiet.md.app"].map(|n| unpacked.join(n)).into_iter().find(|a| a.is_dir()).ok_or_else(|| failed("bundle"))?;
-        run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&app)).map_err(|_| failed("codesign"))?;
-        // Signed by the same team as this copy (unsigned only against unsigned, when testing).
-        let mine = app_bundle().and_then(|a| team(&a));
-        if team(&app) != mine || mine.is_none() && override_url().is_none() { return Err(failed("team")) }
-        let _ = std::fs::remove_file(&file);
-        Ok(app)
+        let unpacked = dir.join(unpacked_name());
+        let _ = std::fs::remove_dir_all(&unpacked);
+        let app = (|| {
+            run(Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(&file).arg(&unpacked)).map_err(|e| failed(&e))?;
+            // Quiet.app from 0.2.1 on; the zip keeps the old quiet.md.app so 0.2.0 and earlier still update.
+            let app = ["Quiet.app", "quiet.md.app"].map(|n| unpacked.join(n)).into_iter().find(|a| a.is_dir()).ok_or_else(|| failed("bundle"))?;
+            run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&app)).map_err(|_| failed("codesign"))?;
+            // Signed by the same team as this copy (unsigned only against unsigned, when testing).
+            let mine = app_bundle().and_then(|a| team(&a));
+            if team(&app) != mine || mine.is_none() && override_url().is_none() { return Err(failed("team")) }
+            Ok(app)
+        })();
+        if app.is_err() { let _ = std::fs::remove_dir_all(&unpacked); discard(); }
+        app
     }
     #[cfg(not(target_os = "macos"))]
+    { let _ = discard; Ok(file) }
+}
+
+/// `m`'s package in `dir` under `name`, verified: the one there already, else
+/// (when `download`) a fresh download, and the manifest beside it for later
+/// launches. What fails verification is deleted.
+fn stage_package(m: &Manifest, dir: &Path, name: &str, key: &minisign_verify::PublicKey, download: bool) -> Result<PathBuf, String> {
+    private_dir(dir)?;
+    let file = dir.join(name);
+    if !verified(&file, m, name, key) {
+        let _ = std::fs::remove_file(&file);
+        if !download {
+            let _ = std::fs::remove_file(dir.join("manifest.json"));
+            return Err(format!("{}: staged", crate::settings::tr("更新包校验失败", "The update package failed verification")));
+        }
+        let part = dir.join(part_name(name));
+        let got = download_verified(m, name, key, &part);
+        if got.is_err() { let _ = std::fs::remove_file(&part); }
+        got?;
+        // Another copy may have staged the same package meanwhile (Windows will not rename over it).
+        if let Err(e) = std::fs::rename(&part, &file) {
+            let _ = std::fs::remove_file(&part);
+            if !verified(&file, m, name, key) { return Err(e.to_string()) }
+        }
+    }
+    std::fs::write(dir.join("manifest.json"), serde_json::to_vec(m).unwrap_or_default()).map_err(|e| e.to_string())?;
     Ok(file)
+}
+
+/// A package an earlier launch (or another copy) staged for a version newer
+/// than this one, checked as if it had just arrived: ready to install, no
+/// download, no connection needed.
+fn staged() -> Option<(Manifest, PathBuf)> {
+    let platform = platform()?;
+    let m = newest_staged(&updates_dir(), env!("CARGO_PKG_VERSION"))?;
+    validate(&m, platform, override_url().is_some()).ok()?;
+    stage(&m, false).ok().map(|path| (m, path))
+}
+
+/// The newest manifest under `root` for a version later than `current`.
+fn newest_staged(root: &Path, current: &str) -> Option<Manifest> {
+    std::fs::read_dir(root).ok()?.flatten()
+        .filter_map(|e| serde_json::from_slice::<Manifest>(&std::fs::read(e.path().join("manifest.json")).ok()?).ok().filter(|m| e.file_name() == *m.version))
+        .filter(|m| newer(&m.version, current))
+        .max_by(|a, b| if newer(&a.version, &b.version) { std::cmp::Ordering::Greater } else if newer(&b.version, &a.version) { std::cmp::Ordering::Less } else { std::cmp::Ordering::Equal })
+}
+
+/// At launch: only the newest version later than this one stays; in it, and
+/// everywhere, what a copy no longer running left (partial downloads, an
+/// unpacked app) goes. A running copy's own files stay, whatever their version.
+fn tidy() { tidy_in(&updates_dir(), env!("CARGO_PKG_VERSION"), alive) }
+
+fn tidy_in(root: &Path, current: &str, alive: impl Fn(u32) -> bool) {
+    let keep = newest_staged(root, current).map(|m| m.version);
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for e in entries.flatten() {
+        let path = e.path();
+        // Before per-version folders (0.2.1): the package and app straight in here.
+        if !path.is_dir() || e.file_name() == "app" { let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) }; continue }
+        let stays = keep.as_deref().is_some_and(|k| e.file_name() == k);
+        let Ok(files) = std::fs::read_dir(&path) else { continue };
+        for f in files.flatten() {
+            let n = f.file_name().to_string_lossy().into_owned();
+            let owner = n.rsplit_once("-").and_then(|(head, pid)| (head == "app" || head.ends_with(".part")).then(|| pid.parse::<u32>().ok()).flatten());
+            let gone = match owner { Some(pid) => !alive(pid), None => !stays };
+            if gone { let _ = if f.path().is_dir() { std::fs::remove_dir_all(f.path()) } else { std::fs::remove_file(f.path()) }; }
+        }
+        let _ = std::fs::remove_dir(&path);
+    }
+}
+
+/// A process with this id is running (another copy, or this one).
+fn alive(pid: u32) -> bool {
+    if pid == fdl_core::vfs::process_id() { return true }
+    #[cfg(unix)]
+    { Command::new("/bin/kill").args(["-0", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) }
+    #[cfg(not(unix))]
+    { command("tasklist").args(["/NH", "/FI", &format!("PID eq {pid}")]).stdin(Stdio::null()).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().any(|w| w == pid.to_string())) }
 }
 
 /// curl's headers asking every cache on the way for a fresh copy.
@@ -672,6 +859,87 @@ fn noproxy_host(e: &str) -> Option<String> {
         return (bits.is_none() && (1..4).contains(&n) && parts[n..].iter().all(|p| *p == "*")).then(|| cidr(&parts[..n], 8 * n));
     }
     match bits { Some(b) if parts.len() < 4 && parts.iter().all(|p| num(p)) => Some(cidr(&parts, b as usize)), _ => Some(e) }
+}
+
+/// Whether the automatic check may use the connection: not while offline,
+/// nor on a metered one (a phone's hotspot, Low Data Mode, a data plan).
+/// When the system cannot tell, the connection counts as free.
+mod network {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Net { Free, Metered, Offline }
+
+    /// Network.framework's path monitor, started on first use; its handler keeps
+    /// the latest answer (0: unknown yet, else a `Net` + 1).
+    #[cfg(target_os = "macos")]
+    pub fn state() -> Net {
+        use std::ffi::c_void;
+        use std::sync::atomic::{AtomicU8, Ordering};
+        static NOW: AtomicU8 = AtomicU8::new(0);
+        static START: std::sync::Once = std::sync::Once::new();
+        #[link(name = "Network", kind = "framework")]
+        unsafe extern "C" {
+            fn nw_path_monitor_create() -> *mut c_void;
+            fn nw_path_monitor_set_queue(monitor: *mut c_void, queue: *mut c_void);
+            fn nw_path_monitor_set_update_handler(monitor: *mut c_void, handler: *const c_void);
+            fn nw_path_monitor_start(monitor: *mut c_void);
+            fn nw_path_get_status(path: *mut c_void) -> i32;
+            fn nw_path_is_expensive(path: *mut c_void) -> bool;
+            fn nw_path_is_constrained(path: *mut c_void) -> bool;
+        }
+        unsafe extern "C" {
+            fn dispatch_get_global_queue(identifier: isize, flags: usize) -> *mut c_void;
+            static _NSConcreteGlobalBlock: c_void;
+        }
+        // A block with nothing captured, laid out by hand (the Blocks ABI): global, never copied.
+        #[repr(C)] struct Descriptor { reserved: usize, size: usize }
+        #[repr(C)] struct Block { isa: *const c_void, flags: i32, reserved: i32, invoke: unsafe extern "C" fn(*const Block, *mut c_void), descriptor: *const Descriptor }
+        unsafe extern "C" fn changed(_: *const Block, path: *mut c_void) {
+            let net = unsafe {
+                // nw_path_status_satisfied = 1
+                if nw_path_get_status(path) != 1 { Net::Offline } else if nw_path_is_expensive(path) || nw_path_is_constrained(path) { Net::Metered } else { Net::Free }
+            };
+            NOW.store(net as u8 + 1, Ordering::Relaxed);
+        }
+        START.call_once(|| unsafe {
+            static DESCRIPTOR: Descriptor = Descriptor { reserved: 0, size: std::mem::size_of::<Block>() };
+            let block = Box::leak(Box::new(Block { isa: &raw const _NSConcreteGlobalBlock, flags: 1 << 28, reserved: 0, invoke: changed, descriptor: &DESCRIPTOR }));
+            let monitor = nw_path_monitor_create();
+            if monitor.is_null() { return }
+            nw_path_monitor_set_queue(monitor, dispatch_get_global_queue(0, 0));
+            nw_path_monitor_set_update_handler(monitor, block as *const Block as *const c_void);
+            nw_path_monitor_start(monitor);
+        });
+        // The first answer comes at once, on another thread.
+        for _ in 0..20 { if NOW.load(Ordering::Relaxed) != 0 { break } std::thread::sleep(std::time::Duration::from_millis(25)); }
+        match NOW.load(Ordering::Relaxed) { 2 => Net::Metered, 3 => Net::Offline, _ => Net::Free }
+    }
+
+    /// The internet connection profile's cost: Fixed and Variable are metered,
+    /// as are roaming and a plan over its limit; no profile, offline.
+    #[cfg(target_os = "windows")]
+    pub fn state() -> Net {
+        use windows::Networking::Connectivity::{NetworkCostType, NetworkInformation};
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+        let Ok(profile) = NetworkInformation::GetInternetConnectionProfile() else { return Net::Offline };
+        let Ok(cost) = profile.GetConnectionCost() else { return Net::Free };
+        let kind = cost.NetworkCostType().unwrap_or(NetworkCostType::Unknown);
+        if kind == NetworkCostType::Fixed || kind == NetworkCostType::Variable || cost.Roaming().unwrap_or(false) || cost.OverDataLimit().unwrap_or(false) { Net::Metered } else { Net::Free }
+    }
+
+    /// NetworkManager's view, when it runs: Metered 1 (yes) or 3 (guessed yes);
+    /// Connectivity 1 (none).
+    #[cfg(target_os = "linux")]
+    pub fn state() -> Net {
+        let property = |name: &str| -> Option<u32> {
+            let out = std::process::Command::new("busctl").args(["get-property", "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", name])
+                .stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+            String::from_utf8_lossy(&out.stdout).trim().strip_prefix("u ")?.parse().ok()
+        };
+        if property("Connectivity") == Some(1) { Net::Offline } else if matches!(property("Metered"), Some(1 | 3)) { Net::Metered } else { Net::Free }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    pub fn state() -> Net { Net::Free }
 }
 
 /// A command that opens no console window on Windows.
@@ -867,8 +1135,8 @@ fn start_installer(new: &Path) -> Result<(), String> {
             .current_dir(parent).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
             .process_group(0).spawn().map(drop).map_err(|e| e.to_string())
     })();
+    // The staged package stays: the new version's first launch removes it (`tidy`).
     if result.is_err() { let _ = std::fs::remove_dir_all(&stage); }
-    else { let _ = std::fs::remove_dir_all(updates_dir()); }
     result
 }
 
@@ -877,7 +1145,8 @@ fn start_installer(_: &Path) -> Result<(), String> { Err("unsupported".into()) }
 
 #[cfg(test)]
 mod tests {
-    use super::{download_verified, newer, offers, policy_comment, reg_proxy, required_version, scutil_proxy, signed, uncached, validate, verify_policy, Manifest, Policy, Proxy};
+    use super::{backoff, download_verified, newer, newest_staged, offers, part_name, policy_comment, reg_proxy, required_version, scutil_proxy, signed, stage_package, tidy_in, uncached, validate, verified, verify_policy, Manifest, Policy, Proxy};
+    use std::time::Duration;
 
     fn proxy(url: &str, bypass: &str) -> Option<Proxy> { Some(Proxy { url: url.into(), bypass: bypass.into() }) }
 
@@ -1020,6 +1289,93 @@ FuE4L1zQnqL1nA/5xffpEtZyK2ca882Q1joA5X11poZ1xezdAlEMfn/36MJc5C60clQFec4vQf66MoxP
         assert!(err.ends_with("(signature)"), "{err}");
         assert_eq!(std::fs::read(&part).unwrap(), b"quiet.mD", "the second copy stays to look at (the next download clears it)");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn temp() -> std::path::PathBuf {
+        let dir = fdl_core::vfs::temp_dir().join(format!("quiet-update-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_staged_package_is_reused_and_a_bad_one_discarded() {
+        let key = minisign_verify::PublicKey::from_base64(TEST_KEY).unwrap();
+        let name = "quiet-md-0.2.0-macos-arm64.zip";
+        let root = temp();
+        let dir = root.join("0.2.0");
+        // The first time: downloaded, staged with its manifest, no partial file left.
+        let (url, seen) = serve(vec![b"quiet.md"]);
+        let m = manifest("0.2.0", &url, name);
+        assert_eq!(stage_package(&m, &dir, name, &key, true), Ok(dir.join(name)));
+        assert_eq!(seen.join().unwrap().len(), 1);
+        assert!(verified(&dir.join(name), &m, name, &key));
+        assert!(!dir.join(part_name(name)).exists());
+        assert_eq!(newest_staged(&root, "0.1.9"), Some(m.clone()), "a later launch finds it");
+        assert_eq!(newest_staged(&root, "0.2.0"), None, "not once it runs that version");
+        // Again (a later launch, the server gone): no request, the same file.
+        assert_eq!(stage_package(&m, &dir, name, &key, true), Ok(dir.join(name)));
+        assert_eq!(stage_package(&m, &dir, name, &key, false), Ok(dir.join(name)));
+        // Tampered with on disk: discarded, manifest and all, rather than installed.
+        std::fs::write(dir.join(name), b"quiet.mD").unwrap();
+        assert!(stage_package(&m, &dir, name, &key, false).is_err());
+        assert!(!dir.join(name).exists() && !dir.join("manifest.json").exists());
+        assert_eq!(newest_staged(&root, "0.1.9"), None);
+        // Signed by nobody we know, twice: nothing stays, not even the partial file.
+        let (url, seen) = serve(vec![b"quiet.mD", b"quiet.mD"]);
+        let err = stage_package(&manifest("0.2.0", &url, name), &dir, name, &key, true).unwrap_err();
+        assert_eq!(seen.join().unwrap().len(), 2);
+        assert!(err.ends_with("(signature)"), "{err}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn launches_keep_only_the_newest_staged_version() {
+        let root = temp();
+        let put = |path: &str, text: &str| { let p = root.join(path); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, text).unwrap(); };
+        let m = |v: &str| serde_json::to_string(&manifest(v, &format!("https://download.quiet.md/v{v}/quiet-md-{v}-macos-arm64.zip"), "x")).unwrap();
+        put("0.2.0/manifest.json", &m("0.2.0"));
+        put("0.2.0/quiet-md-0.2.0-macos-arm64.zip", "old");
+        put("0.3.0/manifest.json", &m("0.3.0"));
+        put("0.3.0/quiet-md-0.3.0-macos-arm64.zip", "superseded");
+        put("0.3.0/app-41/Quiet.app/Contents/Info.plist", "a running copy's, about to install");
+        put("0.4.0/manifest.json", &m("0.4.0"));
+        put("0.4.0/quiet-md-0.4.0-macos-arm64.zip", "newest");
+        put("0.4.0/quiet-md-0.4.0-macos-arm64.zip.part-41", "still downloading");
+        put("0.4.0/quiet-md-0.4.0-macos-arm64.zip.part-42", "left by a crash");
+        put("0.4.0/app-42/Quiet.app/Contents/Info.plist", "left by a copy that quit");
+        // A folder named for another version than its manifest says is not trusted.
+        put("0.9.0/manifest.json", &m("0.4.0"));
+        // The layout before per-version folders.
+        put("quiet-md-0.2.0-macos-arm64.zip", "loose");
+        put("app/quiet.md.app/Contents/Info.plist", "loose");
+        tidy_in(&root, "0.2.1", |pid| pid == 41);
+        let mut left: Vec<String> = walkdir(&root);
+        left.sort();
+        assert_eq!(left, ["0.3.0/app-41/Quiet.app/Contents/Info.plist", "0.4.0/manifest.json", "0.4.0/quiet-md-0.4.0-macos-arm64.zip", "0.4.0/quiet-md-0.4.0-macos-arm64.zip.part-41"]);
+        // Updated to 0.4.0: nothing staged is newer, so it all goes once its copy quits.
+        tidy_in(&root, "0.4.0", |_| false);
+        assert!(walkdir(&root).is_empty(), "{:?}", walkdir(&root));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn walkdir(root: &std::path::Path) -> Vec<String> {
+        fn go(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                if e.path().is_dir() { go(&e.path(), root, out) } else { out.push(e.path().strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")) }
+            }
+        }
+        let mut out = vec![];
+        go(root, root, &mut out);
+        out
+    }
+
+    #[test]
+    fn failures_back_off_up_to_the_usual_interval() {
+        let mins: Vec<u64> = (1..=7).map(|n| backoff(n).as_secs() / 60).collect();
+        assert_eq!(mins, [10, 30, 60, 180, 720, 720, 720]);
+        assert_eq!(backoff(0), Duration::from_secs(600));
+        assert!(backoff(u32::MAX) <= super::EVERY);
     }
 
     #[test]

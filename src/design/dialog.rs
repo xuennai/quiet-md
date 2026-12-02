@@ -6,7 +6,7 @@
 //!     .footer(div().flex().justify_end().gap(px(8.)).child(Button::outline("no").label("取消")).child(Button::destructive("yes").label("删除"))))
 //! ```
 
-use super::base::{element, label, under};
+use super::base::{element, under};
 use super::{color, geo, shadow};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -84,10 +84,11 @@ impl RenderOnce for Dialog {
         let g = geo();
         let Dialog { base, title, description, footer, children, close, escape, enter, alert } = self;
         let close = close.filter(|_| !alert);
-        // DialogTitle text-sm `leading-none`; AlertDialogTitle text-lg (its line, 28)
+        // DialogTitle text-sm `leading-none`; AlertDialogTitle text-lg (its line, 28); a long one (a
+        // document's name in 是否删除) wraps, as shadcn's does (#521)
         let (title_size, title_line) = if alert { (18., 28.) } else { (g.text, g.text) };
         let header = (title.is_some() || description.is_some()).then(|| div().flex().flex_col().gap(px(if alert { 6. } else { 8. }))
-            .when_some(title, |d, t| d.child(div().text_size(px(title_size)).line_height(px(title_line)).text_color(color::foreground()).child(label(t))))
+            .when_some(title, |d, t| d.child(div().text_size(px(title_size)).line_height(px(title_line)).text_color(color::foreground()).child(crate::ui::ui_para(t))))
             .when_some(description, |d, t| d.child(div().text_size(px(g.text)).line_height(px(super::text::SM_LINE)).text_color(color::muted_foreground()).child(crate::ui::ui_para(t)))));
         let d = under(base, |d| {
             d.occlude().w(px(if alert { 512. } else { 448. })).bg(color::popover()).rounded(px(g.dialog_r)).shadow(shadow::dialog()).p(px(g.dialog_pad)).flex().flex_col().gap(px(g.dialog_gap))

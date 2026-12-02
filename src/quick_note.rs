@@ -106,9 +106,13 @@ pub fn open_document(document: Option<String>, opener: Option<Opener>, cx: &mut 
         }
     }
     cx.set_global(QuickWindows(alive));
-    let display = previous.as_ref().and_then(|(_, d)| d.clone()).or_else(|| cx.primary_display());
-    let mut bounds = Bounds::centered(display.as_ref().map(|d| d.id()), size(px(remembered[0].max(480.)), px(remembered[1].max(480.))), cx);
-    if let Some(display) = display {
+    let wanted = size(px(remembered[0].max(480.)), px(remembered[1].max(480.)));
+    // A scripted window opens parked (`devtools::parked`): the display a parked window is on says
+    // nothing about the size this one gets (it would be fitted to it), nor where to cascade it.
+    let parked = crate::devtools::parks();
+    let display = if parked { cx.primary_display() } else { previous.as_ref().and_then(|(_, d)| d.clone()).or_else(|| cx.primary_display()) };
+    let mut bounds = Bounds::centered(display.as_ref().map(|d| d.id()), wanted, cx);
+    if let Some(display) = display.filter(|_| !parked) {
         let screen = display.visible_bounds();
         bounds.size.width = bounds.size.width.min(screen.size.width - px(32.));
         bounds.size.height = bounds.size.height.min(screen.size.height - px(64.));
@@ -121,7 +125,7 @@ pub fn open_document(document: Option<String>, opener: Option<Opener>, cx: &mut 
     // Whole points: see `main_window_options`.
     bounds.origin = bounds.origin.map(|v| v.round());
     persist(cx);
-    let result = cx.open_window(WindowOptions {
+    let result = cx.open_window(crate::devtools::parked(WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_background: crate::theme::window_background(),
         app_id: Some(crate::APP_ID.into()),
@@ -135,7 +139,7 @@ pub fn open_document(document: Option<String>, opener: Option<Opener>, cx: &mut 
         app_owns_titlebar_drag: true,
         focus: !crate::devtools::scripted(),
         ..Default::default()
-    }, |window, cx| { crate::devtools::opened(window, cx); cx.new(|cx| crate::app::Workspace::new_document_window(document, opener, window, cx)) });
+    }, cx), |window, cx| { crate::devtools::opened(window, cx); cx.new(|cx| crate::app::Workspace::new_document_window(document, opener, window, cx)) });
     match result {
         Ok(handle) => { cx.global_mut::<QuickWindows>().0.push(handle); if !crate::devtools::scripted() { cx.activate(true); } },
         Err(e) => eprintln!("无法打开快速笔记：{e}"),
@@ -200,10 +204,10 @@ mod hotkey {
     }
 }
 
-pub fn install(cx: &mut App) -> bool {
+pub fn install(cx: &mut App, hotkey: bool) -> bool {
     cx.on_action(|_: &QuickNew, cx| open(cx));
     // Settings › 快捷键 shows a failure under its row; no alert on every launch.
-    register(cx)
+    hotkey && register(cx)
 }
 
 /// Why each global hotkey (快速笔记, 打开上次的文档) isn't registered, if it failed.

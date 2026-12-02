@@ -1069,14 +1069,21 @@ impl Editor {
             .px(px(16.))
             .pb(px(8.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
+            .child({
+                // A long source scrolls (#516): it was cut off at 500 with no way to its end.
+                let h = crate::design::scroll::handle("equation-input");
                 Textarea::new("equation-input")
                     .focused(focused)
                     .max_h(px(500.))
-                    .overflow_hidden()
+                    .overflow_y_scroll()
+                    .track_scroll(&h)
+                    .relative()
                     .flex()
-                    .child(self.eq_field.clone()),
-            )
+                    // the field keeps its own height (stretched to the box, it had nothing to scroll)
+                    .items_start()
+                    .child(self.eq_field.clone())
+                    .child(crate::design::scroll::bar("equation-input", &h, crate::design::geo().area_r))
+            })
             .child(
                 div()
                     .mt(px(8.))

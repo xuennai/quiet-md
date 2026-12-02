@@ -389,6 +389,7 @@ impl Core {
             col_widths: t.col_widths[r.left..=r.right].to_vec(),
             header_rows: if r.top == 0 { t.header_rows } else { 0 },
             header_col: t.header_col && r.left == 0,
+            caption: None,
             rows: t.rows[r.top..=r.bottom].iter().map(|row| row[r.left..=r.right].to_vec()).collect(),
         };
         sub.repair();
@@ -407,6 +408,7 @@ mod tests {
             col_widths: vec![Table::DEFAULT_WIDTH; nc],
             header_rows: 0,
             header_col: false,
+            caption: None,
             rows: (0..nr)
                 .map(|r| (0..nc).map(|c| TableCell { blocks: vec![Block::text(&format!("{r}{c}"))], ..TableCell::empty() }).collect())
                 .collect(),

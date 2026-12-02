@@ -95,7 +95,9 @@ impl Editor {
         let k = &ev.keystroke;
         let m = k.modifiers;
         if m.platform || m.control || m.function {
-            if m.platform && !m.control && matches!(k.key.as_str(), "v" | "x" | "z" | "b" | "i" | "u" | "k") {
+            // ⌘ with an editing key (Ctrl off the Mac), the other of the two not held
+            let other = if crate::shortcuts::mac() { m.control } else { m.platform };
+            if crate::shortcuts::secondary(&m) && !other && matches!(k.key.as_str(), "v" | "x" | "z" | "b" | "i" | "u" | "k") {
                 self.read_only_toast(cx);
             }
             return;

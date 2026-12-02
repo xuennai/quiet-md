@@ -48,7 +48,7 @@ CASES = [
 
 
 def script(tag):
-    s = "resize 1040 860\nwait 500\nmove 700 700\nwait 1500\nrow lib\nwait 800\nanchor create-folder\nwait 300\nrow Board\nwait 1200\nkey cmd-]\nwait 600\norigin board\n"
+    s = "resize 1040 860\nwait 500\nmove 700 700\nwait 1500\nrow lib\nwait 800\nanchor create-folder\nwait 300\nrow Board\nwait 1200\nkey cmd-\\\nwait 600\norigin board\n"
     for case, make, at in CASES:
         steps = make.split("\n") + ["key escape", "click 700 480", "move 700 480", "wait 250", f"shot {tag}-{case}-a"]
         steps += [f"dclick {at}", "key cmd-left", "move 700 480", "wait 250", f"shot {tag}-{case}-b", "key escape", "key cmd-a", "key backspace", "wait 400"]
@@ -76,7 +76,7 @@ def moved(a, b):
     """The difference beyond the caret (a column at most 4px wide: a 2pt caret at 2x), as a box."""
     # the canvas right of the properties panel and its shadow (the panel
     # shows while editing), below the hint, above the zoom bar; the sidebar is
-    # closed first (`key cmd-]`), so the board starts at the window's left
+    # closed first (`key cmd-\\`), so the board starts at the window's left
     box = (520, 280, a.width, a.height - 60)
     d = ImageChops.difference(a.convert("RGB").crop(box), b.convert("RGB").crop(box)).convert("L").point(lambda v: 255 if v else 0)
     bb = d.getbbox()

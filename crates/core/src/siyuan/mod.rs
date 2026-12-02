@@ -493,7 +493,7 @@ impl Conv<'_> {
             let cell = |s: &str| TableCell { blocks: s.split('\n').map(Block::text).collect(), ..TableCell::empty() };
             let mut rows = vec![[&self.labels.block, &self.labels.name, &self.labels.value].map(|s| cell(s)).to_vec()];
             rows.extend(self.attrs.iter().map(|r| r.iter().map(|s| cell(s)).collect()));
-            blocks.push(Block::new(BlockKind::Table(Table { col_widths: vec![180., 140., 260.], header_rows: 1, header_col: false, rows }), RichText::default()));
+            blocks.push(Block::new(BlockKind::Table(Table { col_widths: vec![180., 140., 260.], header_rows: 1, header_col: false, caption: None, rows }), RichText::default()));
         }
         if blocks.is_empty() { blocks.push(Block::text("")); }
         Document { title: RichText::plain(&self.docs[self.at].title), icon: emoji(prop(tree, "icon")), cover, blocks }
@@ -754,7 +754,7 @@ impl Conv<'_> {
         let widths: Vec<f32> = prop(n, "colgroup").split('|').map(|c| css(c, "width").and_then(|w| w.trim_end_matches("px").trim().parse().ok()).unwrap_or(0.)).collect();
         let auto = crate::paste::pipe_table_widths(&rows, ncols);
         let col_widths = (0..ncols).map(|i| widths.get(i).copied().filter(|w| *w > 0.).unwrap_or(auto[i]).max(Table::MIN_WIDTH)).collect();
-        let mut t = Table { col_widths, header_rows: header_rows.min(rows.len()), header_col: false, rows };
+        let mut t = Table { col_widths, header_rows: header_rows.min(rows.len()), header_col: false, caption: None, rows };
         t.repair();
         out.push(Block::new(BlockKind::Table(t), RichText::default()));
     }

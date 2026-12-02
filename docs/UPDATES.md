@@ -4,7 +4,14 @@
 
 ## Ordinary updates
 
-`scripts/publish-downloads.sh <packages…>` uploads each package to `v<version>/`, signs it (trusted comment: the package's file name) and writes `latest/update-<platform>.json` last. The app reads that manifest 10 seconds after launch and every 12 hours while Settings › About › Automatic updates is on. It downloads only when the user asks. The manifest is unsigned, so it can name only a package on download.quiet.md over HTTPS whose signature carries that package's own name, version included. Only newer versions are offered.
+`scripts/publish-downloads.sh <packages…>` uploads each package to `v<version>/`, signs it (trusted comment: the package's file name) and writes `latest/update-<platform>.json` last. The app reads that manifest 10 seconds after launch and every 12 hours while Settings › About › Automatic updates is on. The manifest is unsigned, so it can name only a package on download.quiet.md over HTTPS whose signature carries that package's own name, version included. Only newer versions are offered.
+
+From 0.2.2 on, a newer version downloads in the background as soon as the check finds it, with no progress, dialog or toast. Only once the package has passed every check (size, minisign signature under its own file name, and on macOS the code signature team) does a compact Update pill appear in the window header: beside the sidebar's buttons, or next to the Show sidebar button while the sidebar is hidden. One click saves open documents through the usual quit path and restarts into the new version (macOS: the bundle swap, Quiet.app replacing quiet.md.app; Windows: the installer with `/UPDATE=1`; Linux: the AppImage replaces itself). If starting the install fails, a toast gives the reason and a link to download the new version from the website.
+
+- Packages are staged per version in the update cache (`updates/<version>/`: the package, its manifest, and on macOS the unpacked app). A later launch verifies a staged package again and shows the pill straight away, offline too, without downloading it twice. Each launch removes versions it no longer needs and what copies that are no longer running left behind.
+- A failed check or download stays silent and is retried after 10 minutes, then 30 minutes, 1, 3 and 12 hours. A package that fails verification is deleted.
+- The automatic check skips metered connections (Low Data Mode or an expensive network on macOS, a metered profile on Windows, NetworkManager's Metered on Linux) and offline ones, without counting a failure.
+- With automatic updates off, Settings › About › Check Now does the same once: it downloads quietly (the About row shows the progress) and then shows the pill.
 
 ## Fonts
 

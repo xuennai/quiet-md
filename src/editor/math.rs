@@ -192,6 +192,23 @@ fn render_html(src: &str, display: bool) -> Option<String> {
     })
 }
 
+thread_local! {
+    static VALID: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
+}
+
+/// Whether KaTeX accepts `src` as math. Caption display uses this before
+/// laying anything out, so an invalid `$…$` can fall back to its source text.
+pub fn valid(src: &str) -> bool {
+    if let Some(hit) = VALID.with(|c| c.borrow().get(src).copied()) { return hit }
+    let ok = render_html(src, false).is_some();
+    VALID.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > 2000 { c.clear(); }
+        c.insert(src.to_string(), ok);
+    });
+    ok
+}
+
 /// The equation as MathML (`<math>…</math>`), for HTML export.
 pub fn mathml(src: &str) -> Option<String> {
     let mut settings = katex::types::Settings::default();

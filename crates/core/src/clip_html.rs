@@ -134,6 +134,9 @@ fn block(b: &Block, dir: &Path, out: &mut String) {
 
 fn table(t: &Table, dir: &Path, out: &mut String) {
     out.push_str("<table border=\"1\" style=\"border-collapse:collapse\">");
+    if let Some(c) = t.caption.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        let _ = write!(out, "<caption>{}</caption>", esc(c));
+    }
     for (r, row) in t.rows.iter().enumerate() {
         out.push_str("<tr>");
         for (c, cell) in row.iter().enumerate() {

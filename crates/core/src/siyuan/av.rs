@@ -38,7 +38,7 @@ impl Databases for StaticTables {
         let cell = |s: &str| TableCell { blocks: s.split('\n').map(Block::text).collect(), ..TableCell::empty() };
         let mut rows = vec![av.columns.iter().map(|(n, _)| cell(n)).collect::<Vec<_>>()];
         rows.extend(av.rows.iter().map(|r| (0..av.columns.len()).map(|i| cell(r.get(i).map_or("", String::as_str))).collect()));
-        out.push(Block::new(BlockKind::Table(Table { col_widths: vec![Table::DEFAULT_WIDTH * 1.5; av.columns.len()], header_rows: 1, header_col: false, rows }), RichText::default()));
+        out.push(Block::new(BlockKind::Table(Table { col_widths: vec![Table::DEFAULT_WIDTH * 1.5; av.columns.len()], header_rows: 1, header_col: false, caption: None, rows }), RichText::default()));
         out
     }
 }

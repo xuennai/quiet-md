@@ -1,0 +1,57 @@
+# Vendored from https://github.com/nexmoe/pele-rs (crates/pele-rs), see README.md.
+# Standalone manifest: the workspace fields are written out, dev-dependencies and
+# the tests directory (68 MB of conformance fixtures) are left out.
+[package]
+name = "pele-rs"
+description = "Render Mermaid diagram text to SVG in pure Rust"
+version = "0.6.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0 OR BSD-3-Clause OR 0BSD"
+repository = "https://github.com/nexmoe/pele-rs"
+publish = false
+
+[lib]
+test = false
+doctest = false
+
+[features]
+default = ["all"]
+scene = ["dep:usvg"]
+all = ["class", "er", "flowchart", "pie", "requirement", "sequence", "state", "timeline", "journey", "kanban", "mindmap", "gantt", "sankey", "xychart", "quadrantchart", "git", "block", "architecture", "packet", "radar", "treemap", "c4", "usecase", "info", "venn", "treeview", "cynefin", "ishikawa", "eventmodeling", "wardley", "railroad", "swimlane", "agentflow"]
+class = []
+er = []
+requirement = []
+flowchart = []
+pie = []
+sequence = []
+state = []
+timeline = []
+journey = []
+kanban = []
+mindmap = []
+gantt = []
+sankey = []
+xychart = []
+quadrantchart = []
+git = []
+block = []
+agentflow = []
+swimlane = ["flowchart"]
+railroad = []
+wardley = []
+eventmodeling = []
+ishikawa = []
+cynefin = []
+treeview = []
+venn = []
+info = []
+usecase = []
+c4 = []
+treemap = []
+radar = []
+packet = []
+architecture = []
+
+[dependencies]
+usvg = { version = "0.49", default-features = false, features = ["text"], optional = true }

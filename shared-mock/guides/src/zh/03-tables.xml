@@ -75,6 +75,11 @@ ORDER  BY 1;</code></pre>
 <pre lang="bash" caption="备份文档"><code># 给文档打一个带日期的压缩包。
 cd ~/Documents
 tar -czf "Quiet-$(date +%F).tar.gz" "Quiet Notes"</code></pre>
+<h2>Mermaid 图表</h2><p>把代码块的语言设成 Mermaid，Quiet 会把代码画成图：流程图、时序图、类图、状态图、实体关系图、甘特图、饼图、思维导图、用户旅程图、时间线、Git 图、象限图和 XY 图。点一下图就能编辑：光标在代码块里时，代码显示在图的上方，图跟着输入更新。在代码块的工具栏里点“隐藏图表”会一直显示代码，点“显示图表”再变回图。代码写错时，代码块会显示代码和一句简短的说明，指出错在哪里。窗口很窄时，横向的宽流程图会改成从上往下排。{{doc:markdown}} 里有一个 Markdown 文件中的示例。</p>
+<pre lang="mermaid"><code>flowchart LR
+  A[写作] --&gt; B{写好了？}
+  B -- 是 --&gt; C[发布]
+  B -- 否 --&gt; D[修改] --&gt; B</code></pre>
 <h2>命名与换行</h2><p>点击代码块上方的描述，可以写上文件名或一句说明。长代码行默认横向滚动；如果更想不滚动就能读完，可以在代码块的控件里打开“自动换行”。</p>
 <pre lang="plaintext" caption="错误日志示例" wrap="true"><code>2026-11-01 09:42:17.381 ERROR [save] 磁盘空间不足（No space left on device）。文档尚未保存，请先清理出一些磁盘空间，然后再重新保存这篇文档。</code></pre>
 <h2>复制与折叠</h2><ul><li>点击复制按钮，会复制整个代码块的内容，不带行号。</li><li>代码块很长时，可以点左侧的三角形把它折叠起来。</li><li>是否显示行号由文档主题决定：Craft、飞书和 Obsidian 显示行号，Notion 不显示。</li></ul>

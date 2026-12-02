@@ -2084,10 +2084,8 @@ impl Core {
     /// history). A caret inside the code it hides leaves for the block itself.
     /// Returns whether anything changed.
     pub fn set_code_folded(&mut self, id: BlockId, folded: bool) -> bool {
+        if !self.block(id).is_some_and(|b| matches!(b.kind, BlockKind::Code { .. }) && b.folded != folded) { return false; }
         let Some(b) = self.block_mut(id) else { return false };
-        if !matches!(b.kind, BlockKind::Code { .. }) || b.folded == folded {
-            return false;
-        }
         b.folded = folded;
         self.generation += 1;
         self.dirty = true;
@@ -3829,6 +3827,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn unchanged_code_fold_keeps_pending_edit_generation_valid() {
+        let mut c = doc("<title>T</title><p>a</p><pre lang=\"plaintext\"><code>x</code></pre>");
+        let code = id(&c, 2);
+        let generation = c.generation;
+        for block in [code, TITLE, id(&c, 1)] {
+            assert!(!c.set_code_folded(block, false));
+            assert_eq!(c.generation, generation);
+        }
+        assert!(c.set_code_folded(code, true));
+        let folded_generation = c.generation;
+        assert!(folded_generation > generation);
+        assert!(!c.set_code_folded(code, true));
+        assert_eq!(c.generation, folded_generation);
+    }
+
     /// A code block's fold is saved with the document, outside the edit history.
     #[test]
     fn code_folds_are_saved_not_undone() {
@@ -4240,6 +4254,36 @@ mod tests {
         assert!(c.in_block_mode());
         c.delete_selected_blocks();
         assert_eq!(xml(&c), "<title>T</title>\n<p>keep</p>\n");
+    }
+
+    #[test]
+    fn a_table_caption_survives_editing_saving_and_reopening() {
+        let mut c = doc("<title>T</title><table><tr><td><p>a</p></td></tr></table><p>b</p>");
+        let t = c.doc.blocks[0].id;
+        // 编辑表注:界面按 Typing 检查点后直接改表字段。
+        c.checkpoint(EditKind::Typing);
+        let Some(b) = c.block_mut(t) else { panic!() };
+        let BlockKind::Table(tt) = &mut b.kind else { panic!("table expected") };
+        tt.caption = Some("材料 $x^2$".into());
+        let saved = xml(&c);
+        assert!(saved.contains("<table caption=\"材料 $x^2$\">"), "{saved}");
+        // 保存后重开:表注仍在,原样再存一次一个字节都不变。
+        let mut c2 = doc(&saved);
+        let t2 = c2.doc.blocks[0].id;
+        let BlockKind::Table(t2t) = &c2.doc.blocks[0].kind else { panic!() };
+        assert_eq!(t2t.caption.as_deref(), Some("材料 $x^2$"));
+        assert_eq!(xml(&c2), saved);
+        // 清空表注等于没有:不写属性,读回是 None。
+        c2.checkpoint(EditKind::Typing);
+        let BlockKind::Table(t3) = &mut c2.block_mut(t2).unwrap().kind else { panic!() };
+        t3.caption = None;
+        assert!(!xml(&c2).contains("caption="), "{}", xml(&c2));
+        // 撤销回到有表注的版本。
+        assert!(c2.undo());
+        assert!(xml(&c2).contains("caption=\"材料 $x^2$\""));
+        // 最初那次编辑也只是一步撤销。
+        assert!(c.undo());
+        assert!(!xml(&c).contains("caption="));
     }
 
     #[test]

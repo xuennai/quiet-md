@@ -206,7 +206,7 @@ mod tests {
         crate::vfs::create_dir_all(root.join("assets")).unwrap();
         let mut cell = crate::model::TableCell::empty();
         cell.blocks = vec![image_block(&png(b"\x89PNG\r\n\x1a\nin a cell"))];
-        let table = crate::model::Table { col_widths: vec![100.], header_rows: 0, header_col: false, rows: vec![vec![cell]] };
+        let table = crate::model::Table { col_widths: vec![100.], header_rows: 0, header_col: false, caption: None, rows: vec![vec![cell]] };
         let mut blocks = vec![Block::new(BlockKind::Table(table), Default::default())];
         assert_eq!(absorb(&mut blocks, &root), 1);
         crate::vfs::remove_dir_all(&root).unwrap();

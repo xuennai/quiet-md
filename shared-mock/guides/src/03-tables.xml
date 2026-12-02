@@ -75,6 +75,11 @@ ORDER  BY 1;</code></pre>
 <pre lang="bash" caption="Back up your documents"><code># Create a dated archive of your documents.
 cd ~/Documents
 tar -czf "Quiet-$(date +%F).tar.gz" "Quiet Notes"</code></pre>
+<h2>Mermaid diagrams</h2><p>Set a code block's language to Mermaid and Quiet draws the code as a diagram: flowcharts, sequence, class, state and entity relationship diagrams, Gantt charts, pie charts, mind maps, user journeys, timelines, Git graphs, quadrant charts and XY charts. Click the diagram to edit it: while the cursor is in the block, the code shows above the picture, which follows as you type. Hide diagram in the block's controls keeps the code showing; Show diagram brings the picture back. When the code has a mistake, the block shows it with a short note saying where. In a narrow window, a wide flowchart turns to run from top to bottom. {{doc:markdown}} has an example in a Markdown file.</p>
+<pre lang="mermaid"><code>flowchart LR
+  A[Write] --&gt; B{Ready?}
+  B -- Yes --&gt; C[Publish]
+  B -- No --&gt; D[Revise] --&gt; B</code></pre>
 <h2>Names and wrapping</h2><p>Click the caption above a code block to give it a filename or a useful description. Long lines scroll horizontally by default. Enable wrapping in the block's controls when you would rather read them without scrolling.</p>
 <pre lang="plaintext" caption="Example error log" wrap="true"><code>2026-11-01 09:42:17.381 ERROR [save] No space left on device. The document remains unsaved; free some space and save again.</code></pre>
 <h2>Copy and fold</h2><ul><li>The copy button copies the complete code block without its line numbers.</li><li>Use the triangle on the left to fold a long block.</li><li>The document theme controls line numbers. Craft, Feishu and Obsidian show them; Notion does not.</li></ul>

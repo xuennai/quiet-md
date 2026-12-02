@@ -27,6 +27,7 @@ mod devtools {
     pub fn scripted() -> bool { crate::selftest::active() }
     pub fn start(_: &mut gpui::Window, _: &mut gpui::App) {}
     pub fn opened(_: &mut gpui::Window, _: &mut gpui::App) {}
+    pub fn parked(options: gpui::WindowOptions, _: &gpui::App) -> gpui::WindowOptions { options }
     pub fn take_pick() -> Option<Vec<std::path::PathBuf>> { None }
     pub fn file_drag() -> bool { false }
     pub fn rows_begin(_: &gpui::Window) {}
@@ -35,6 +36,9 @@ mod devtools {
     pub fn frame_begin() {}
     pub fn frame_probe() -> Option<gpui::AnyElement> { None }
     pub fn span(_: &'static str) -> Option<()> { None }
+    pub fn parks() -> bool { false }
+    pub fn hide_cursor(cx: &mut gpui::App) { cx.hide_cursor_until_mouse_moves(); }
+    pub fn before_windows() {}
 }
 mod design;
 mod docinfo;
@@ -50,11 +54,13 @@ mod modes;
 mod typewriter;
 mod zoom;
 mod import_sources;
+mod nav_history;
 #[cfg(target_os = "macos")]
 mod native_header;
 #[cfg(not(target_os = "macos"))]
 #[path = "native_header_fallback.rs"]
 mod native_header;
+mod mermaid;
 mod on_top;
 mod focus;
 mod printing;
@@ -169,11 +175,23 @@ pub(crate) fn main_window_options(scripted: bool, at: Option<Bounds<Pixels>>, cx
 
 /// The main window, at `at` or else the remembered spot.
 pub(crate) fn open_main_window(scripted: bool, at: Option<Bounds<Pixels>>, cx: &mut App) {
-    let options = main_window_options(scripted, at, cx);
+    let options = devtools::parked(main_window_options(scripted, at, cx), cx);
     cx.open_window(options, |window, cx| {
         devtools::start(window, cx);
         selftest::start(window, cx);
         cx.new(|cx| app::Workspace::new(window, cx))
+    })
+    .expect("open window");
+}
+
+/// A main window that isn't shown, to take Markdown files from outside the library: each opens in a
+/// window of its own and this one closes, so opening a file from the Finder brings up that file
+/// alone (#523).
+pub(crate) fn open_main_window_for_files(scripted: bool, cx: &mut App) {
+    let options = devtools::parked(WindowOptions { show: false, focus: false, ..main_window_options(scripted, None, cx) }, cx);
+    cx.open_window(options, |window, cx| {
+        devtools::start(window, cx);
+        cx.new(|cx| { let mut w = app::Workspace::new(window, cx); w.for_files = true; w })
     })
     .expect("open window");
 }
@@ -191,12 +209,14 @@ fn start(existed: bool, scripted: bool, opening: impl FnOnce() -> fdl_core::top_
     for r in moved { changelog::migrated(&r); }
     // The top-level folder in front brings its own look (W21).
     settings::top_switched(cx);
-    // The web build has no global shortcut to register.
-    if !scripted && !cfg!(target_family = "wasm") { quick_note::install(cx); }
+    // The web build has no global shortcut to register; a scripted run takes ⌘⇧N but registers none.
+    if !cfg!(target_family = "wasm") { quick_note::install(cx, !scripted); }
     app::set_menus(cx);
     update::init(cx);
     usage::init(cx);
-    open_main_window(scripted, None, cx);
+    devtools::before_windows();
+    // Started to open Markdown files: they may all be outside the library, each in a window of its own (#523).
+    if incoming.only_markdown() { open_main_window_for_files(scripted, cx) } else { open_main_window(scripted, None, cx) }
     // A synced library (or one used elsewhere) moves to real folders only once the user agrees.
     if let store::MigrationState::NeedsConsent(r) = store::Store::migration_state(&store::Store::active_dir()) && settings::migrate_ask_due()
         && let Some(ws) = cx.windows().into_iter().find_map(|w| w.downcast::<app::Workspace>()) {
@@ -279,7 +299,13 @@ fn main() {
     app.on_open_urls(move |u| urls.push_urls(u));
     // macOS keeps running after ⌘W closes the last window (quick notes stay
     // available); clicking the Dock icon then brings the main window back.
-    app.on_reopen(|cx| if cx.windows().is_empty() { open_main_window(false, None, cx); });
+    // A file opened from the Finder may come with the reopen: a moment later it has its window (#523).
+    app.on_reopen(|cx| {
+        cx.spawn(async |cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+            cx.update(|cx| if cx.windows().is_empty() { open_main_window(false, None, cx) });
+        }).detach();
+    });
     app.run(move |cx: &mut App| {
         #[cfg(target_os = "macos")]
         set_app_icon();

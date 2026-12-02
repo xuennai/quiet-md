@@ -1234,6 +1234,23 @@ fn is_rtl_char(c: char) -> bool {
     matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
 }
 
+/// The run reads right to left: its first letter is from such a script.
+/// DirectWrite's bidi level is odd for these runs, except when it stays even
+/// and the run is then drawn left to right (#507).
+fn units_are_rtl(units: &[u16]) -> bool {
+    char::decode_utf16(units.iter().copied())
+        .filter_map(Result::ok)
+        .find(|c| c.is_alphabetic())
+        .is_some_and(is_rtl_char)
+}
+
+/// Right edge of an RTL run. `baseline` is that edge when DirectWrite reports
+/// it there; a baseline on the left still puts the run in `left..left+width`.
+fn rtl_run_right(baseline: f32, left: f32, run_width: f32) -> f32 {
+    let fallback = left + run_width;
+    if baseline + 0.5 >= fallback { baseline } else { fallback }
+}
+
 #[derive(Debug)]
 struct ClusterAnalyzer<'t> {
     utf16_idx: usize,
@@ -1460,15 +1477,43 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 )?
             };
 
-            // quiet.md: a right-to-left run lists its glyphs in reading order and
-            // advances leftwards from its origin (its right edge); offsets
-            // point the reading way too. Place them left to right instead.
-            let rtl_run = glyphrun.bidiLevel % 2 == 1;
-            let run_width: f32 = glyph_advances.iter().sum();
-            let run_left = match (context.rtl_paragraph, rtl_run) {
-                (false, _) => context.width,
-                (true, false) => baselineoriginx,
-                (true, true) => baselineoriginx - run_width,
+            // quiet.md: a right-to-left run lists its glyphs in reading order.
+            // Draw them from its right edge so the first letter sits on the
+            // right, as CoreText does. An even bidi level still leaves that
+            // run in reading order drawn to the right (#507, Arabic words
+            // came out reversed); the letters themselves mark the run.
+            let text_rtl = {
+                let n = desc.stringLength as usize;
+                if n == 0 {
+                    false
+                } else {
+                    let units = unsafe {
+                        slice_from_nullable(
+                            desc.string.as_ptr(),
+                            n,
+                            "DirectWrite returned a null run string",
+                        )?
+                    };
+                    units_are_rtl(units)
+                }
+            };
+            let rtl_run = glyphrun.bidiLevel % 2 == 1 || text_rtl;
+            let run_width: f32 = if rtl_run {
+                glyph_advances.iter().map(|a| a.abs()).sum()
+            } else {
+                glyph_advances.iter().sum()
+            };
+            let run_left = if rtl_run {
+                let right = if context.rtl_paragraph {
+                    rtl_run_right(baselineoriginx, context.width, run_width)
+                } else {
+                    context.width + run_width
+                };
+                right - run_width
+            } else if context.rtl_paragraph {
+                baselineoriginx
+            } else {
+                context.width
             };
             let mut pen = if rtl_run { run_left + run_width } else { run_left };
             let cluster_analyzer = ClusterAnalyzer::new(cluster_map, glyph_count);
@@ -1489,7 +1534,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                     let this_glyph_idx = glyph_idx + cluster_glyph_idx;
                     let offset = glyph_offsets[this_glyph_idx].advanceOffset;
                     let x = if rtl_run {
-                        pen -= glyph_advances[this_glyph_idx];
+                        pen -= glyph_advances[this_glyph_idx].abs();
                         pen - offset
                     } else {
                         let x = pen + offset;
@@ -1959,12 +2004,24 @@ fn is_line_separator(character: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::DirectWriteTextSystem;
+    use super::{rtl_run_right, units_are_rtl, DirectWriteTextSystem};
     use crate::direct_write::ClusterAnalyzer;
     use anyhow::Result;
     use gpui::{Font, FontWeight, PlatformTextSystem, TextRun, TextSystem, WindowTextSystem, px};
     use std::sync::Arc;
     use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_STRETCH_NORMAL, DWRITE_TEXT_METRICS};
+
+    #[test]
+    fn arabic_run_places_its_first_letter_on_the_right() {
+        let arabic: Vec<u16> = "تجربة".encode_utf16().collect();
+        assert!(units_are_rtl(&arabic));
+        assert!(!units_are_rtl(&"Hello".encode_utf16().collect::<Vec<_>>()));
+        assert!(!units_are_rtl(&"0.2.0".encode_utf16().collect::<Vec<_>>()));
+        // A baseline stuck on the left still yields the run's right edge.
+        assert_eq!(rtl_run_right(0., 0., 30.), 30.);
+        assert_eq!(rtl_run_right(30., 0., 30.), 30.);
+        assert_eq!(rtl_run_right(10., 40., 30.), 70.);
+    }
 
     #[test]
     fn tabs_preserve_native_advances_and_cursor() -> Result<()> {
