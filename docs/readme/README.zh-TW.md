@@ -39,7 +39,7 @@
 </p>
 
 > [!NOTE]
-> Quiet 目前處於 **beta 測試階段**，版本迭代相當迅速。如果你遇到臭蟲或有任何想法，歡迎[回報 Issue](https://github.com/s1dashu/quiet-md/issues)，更歡迎直接送出 Pull Request。
+> Quiet 目前處於 **beta 測試階段**，版本迭代相當迅速。如果你遇到臭蟲或有任何想法，歡迎[回報 Issue](https://github.com/s1dashu/quiet-md/issues)。目前更建議回報 Issue 而非送出 Pull Request：我們審核 PR 的人力有限。
 
 ## 為什麼選擇 Quiet
 

@@ -643,7 +643,6 @@ pub fn heading_metrics(level: u8) -> BlockMetrics {
 /// Body text: 15pt, 1.25 × natural line height ≈ 22pt; single-line
 /// paragraphs repeat every 35pt, so 13pt between blocks.
 pub const BODY_SIZE: f32 = 15.0;
-pub const BODY_LINE: f32 = 22.0;
 pub const BLOCK_GAP: f32 = 13.0;
 
 /// Heading weight per level (Title / Subtitle 700, Heading / Strong 600).

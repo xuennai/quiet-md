@@ -911,7 +911,7 @@ impl Editor {
         }
         let b = self.block_rect(block)?;
         let pos = point(b.center().x - px(CALLOUT_BAR_W / 2.), b.top() - px(9. + CALLOUT_BAR_H));
-        let palette = Button::ghost("callout-palette").sized(ButtonSize::Sm).editor_icon("palette").selected(open)
+        let palette = Button::ghost("callout-palette").sized(ButtonSize::Sm).editor_icon("palette").has_popup().selected(open)
             .on_hover(cx.listener(move |e, hovered: &bool, _, cx| {
                 if *hovered && e.menu.is_none() {
                     e.menu = Some(Menu::CalloutColor { block, section: 0 });
@@ -1232,7 +1232,7 @@ impl Editor {
         };
         // A menu's trigger: its glyph and a chevron, `muted` while the menu is open.
         let trigger = |id: &'static str, ic: &str, m: Menu| {
-            Button::ghost(id).sized(ButtonSize::Sm).editor_icon(ic.to_string()).icon_end("chevron-down").selected(dropdown.as_ref() == Some(&m))
+            Button::ghost(id).sized(ButtonSize::Sm).editor_icon(ic.to_string()).icon_end("chevron-down").has_popup().selected(dropdown.as_ref() == Some(&m))
         };
         let align_icon = match align {
             Align::Left => "align-left",
@@ -1293,7 +1293,7 @@ impl Editor {
                 Button::ghost("tb-more")
                     .sized(ButtonSize::Sm)
                     .editor_icon("layout-grid")
-                    .selected(matches!(dropdown, Some(Menu::TbMore)))
+                    .has_popup().selected(matches!(dropdown, Some(Menu::TbMore)))
                     .on_hover(hover(Menu::TbMore))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1409,7 +1409,7 @@ impl Editor {
                 Button::ghost((id, 1usize))
                     .sized(ButtonSize::Sm)
                     .icon("chevron-down")
-                    .selected(open)
+                    .has_popup().selected(open)
                     .on_hover(cx.listener(|e, h: &bool, _, cx| e.tb_drop_over(Menu::Color, 0, *h, cx)))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1507,7 +1507,7 @@ impl Editor {
         };
         // A menu's trigger: its glyph and a chevron, `muted` while the menu is open.
         let trigger = |id: &'static str, ic: &str, m: Menu| {
-            Button::ghost(id).sized(ButtonSize::Sm).editor_icon(ic.to_string()).icon_end("chevron-down").selected(dropdown.as_ref() == Some(&m))
+            Button::ghost(id).sized(ButtonSize::Sm).editor_icon(ic.to_string()).icon_end("chevron-down").has_popup().selected(dropdown.as_ref() == Some(&m))
         };
         let mark_btn = |id: &'static str, ic: &'static str, tip: &'static str, keys: &'static str, md: Option<&'static str>, mark: Mark, get: fn(&Marks) -> bool| {
             let active = self.mark_active(get);
@@ -1559,7 +1559,7 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(merge_btn)
             .when(!md, |d| d.child(sep()).child(
-                Button::ghost("ttb-bg").sized(ButtonSize::Sm).editor_icon("palette").selected(matches!(dropdown, Some(Menu::CellBg)))
+                Button::ghost("ttb-bg").sized(ButtonSize::Sm).editor_icon("palette").has_popup().selected(matches!(dropdown, Some(Menu::CellBg)))
                     .when(!matches!(dropdown, Some(Menu::CellBg)), |d| d.tip_above(crate::settings::text("单元格背景颜色"), None))
                     .on_mouse_down(MouseButton::Left, toggle(Menu::CellBg)),
             ))

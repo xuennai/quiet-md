@@ -328,6 +328,8 @@ pub struct TrashEntry {
     pub deleted: u64,
     /// Where it was: its parent page, `None` for the top of 我的文档库.
     pub parent: Option<String>,
+    /// What it was (folder, Markdown, 画板, 数据表…), for its row's icon.
+    pub meta: Meta,
 }
 
 /// The 回收站 is emptied after 30 days.
@@ -3877,6 +3879,7 @@ impl Store {
                     icon: doc.icon.clone(),
                     deleted: t.deleted,
                     parent: t.meta.parent.clone(),
+                    meta: t.meta.clone(),
                 }
             })
             .collect();
@@ -7008,6 +7011,30 @@ mod tests {
         assert!(!s.restore(&id).unwrap());
         assert_eq!(s.list().len(), 1);
         assert!(!s.trashed(&id));
+    }
+
+    /// A 回收站 row knows what it was, so it shows the sidebar's icon for it:
+    /// a folder, Markdown, a 画板, a 数据表, a page and its emoji.
+    #[test]
+    fn trash_entries_keep_their_kind() {
+        let lib = Lib::new("trashkind");
+        let mut s = lib.open();
+        let f = s.create_folder("夹", None).unwrap();
+        let d = s.create_from(&Document { icon: Some("🌱".into()), ..doc("页") }).unwrap();
+        let plain = s.create_from(&doc("纯")).unwrap();
+        let md = s.create_markdown(&doc("记"), "").unwrap();
+        let b = s.create_board_in("板", &crate::whiteboard::Board::default(), None).unwrap();
+        let t = s.create_table_in("表", &crate::table::Base::blank(0), None).unwrap();
+        s.list();
+        for id in [&f, &d, &plain, &md, &b, &t] { s.delete(id, None).unwrap(); }
+        let trash = s.list_trash();
+        let get = |id: &str| trash.iter().find(|e| e.id == id).unwrap();
+        assert!(get(&f).meta.folder.is_some() && get(&f).title == "夹");
+        assert_eq!((get(&d).meta.kind, get(&d).meta.markdown, get(&d).icon.as_deref()), (DocKind::Doc, false, Some("🌱")));
+        assert_eq!((get(&plain).meta.folder.as_deref(), get(&plain).icon.as_deref()), (None, None));
+        assert!(get(&md).meta.markdown);
+        assert_eq!(get(&b).meta.kind, DocKind::Board);
+        assert_eq!(get(&t).meta.kind, DocKind::Table);
     }
 
     /// Deleting many pages (a folder and a selection) writes each index

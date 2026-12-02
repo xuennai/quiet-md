@@ -39,7 +39,7 @@
 </p>
 
 > [!NOTE]
-> Quiet 目前是 **Beta 版本**，还在快速迭代。遇到 bug 或有想法，欢迎[提 issue](https://github.com/s1dashu/quiet-md/issues)，更欢迎直接提 PR，一起把它打磨好。
+> Quiet 目前是 **Beta 版本**，还在快速迭代。遇到 bug 或有想法，欢迎[提 issue](https://github.com/s1dashu/quiet-md/issues)。目前更推荐提 issue 而不是 PR：我们审核 PR 的精力有限。
 
 ## 为什么是 Quiet
 

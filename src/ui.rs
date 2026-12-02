@@ -422,10 +422,11 @@ pub struct UiText {
     text: SharedString,
     hit: Option<(std::ops::Range<usize>, Hsla)>,
     optical: bool,
+    strut: bool,
 }
 
 pub fn ui_text(text: impl Into<SharedString>) -> UiText {
-    UiText { text: text.into(), hit: None, optical: false }
+    UiText { text: text.into(), hit: None, optical: false, strut: false }
 }
 
 pub struct UiTextLayout {
@@ -434,6 +435,7 @@ pub struct UiTextLayout {
     line_height: Pixels,
     ellipsis: Option<SharedString>,
     full: Rc<RefCell<Option<ShapedLine>>>,
+    font: Font,
 }
 
 impl UiText {
@@ -442,6 +444,12 @@ impl UiText {
     /// ascent drops the text half a point under its neighbours (the header row, lined up on the
     /// traffic lights). Lifted so the middle of the capitals sits on the line's middle.
     pub fn optical(mut self) -> Self { self.optical = true; self }
+
+    /// The baseline where the text's own font puts it, as a CSS strut does under a fixed line height
+    /// and as `TextField` (the editor's text) does: GPUI takes the tallest run's ascent, so a line with
+    /// a full-width bracket or comma (`CJK_PUNCT_FONT`) or a fallback face sat half a point off the
+    /// same text being edited.
+    pub fn strut(mut self) -> Self { self.strut = true; self }
 
     pub fn hit(mut self, range: Option<std::ops::Range<usize>>, color: Hsla) -> Self {
         self.hit = range.map(|r| (r, color));
@@ -572,7 +580,7 @@ impl Element for UiText {
             }
             size(w, line_height)
         });
-        (id, UiTextLayout { runs, font_size, line_height, ellipsis, full })
+        (id, UiTextLayout { runs, font_size, line_height, ellipsis, full, font: style.font() })
     }
 
     fn prepaint(
@@ -614,6 +622,13 @@ impl Element for UiText {
                 // the capitals' middle sits (ascent - descent - cap) / 2 below the box's; to whole device pixels
                 let sf = window.scale_factor();
                 origin.y -= px((f32::from(line.ascent - line.descent - cap) / 2. * sf).round() / sf);
+            }
+            if self.strut {
+                let ts = window.text_system().clone();
+                let id = ts.resolve_font(&layout.font);
+                let (a, d) = (ts.ascent(id, layout.font_size), px(f32::from(ts.descent(id, layout.font_size)).abs()));
+                // GPUI's baseline is (lh - ascent - descent) / 2 + ascent of the line's; moved to the font's
+                origin.y += ((a - d) - (line.ascent - line.descent)) / 2.;
             }
             let _ = line.paint(origin, layout.line_height, TextAlign::Left, None, window, cx);
         }

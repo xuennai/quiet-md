@@ -427,7 +427,9 @@ pub struct Workspace {
     /// once their own windows are up, and shows only for what belongs in it (`open_paths`).
     pub(crate) for_files: bool,
     pub folder_current: Option<String>,
-    pub create_menu: Option<(Option<String>, Point<Pixels>)>,
+    /// The 新建 menu open: the folder it creates in, where it hangs, and the "+" it hangs from (its
+    /// key), which shows open by that key rather than by matching where it now sits.
+    pub create_menu: Option<(Option<String>, Point<Pixels>, SharedString)>,
     /// A breadcrumb's "…" open: the crumbs it folds, where its menu hangs.
     pub crumb_menu: Option<(Vec<crate::folders::Crumb>, Point<Pixels>, Anchor)>,
     pub folder_drag: crate::sidebar_drag::SidebarDrag,
@@ -2221,7 +2223,7 @@ impl Workspace {
                         seg("doc-new", "plus").tip(crate::settings::tr("新建文档", "New document"), None).on_click(cx.listener(|w, _, window, cx| w.new_doc(window, cx))),
                     )
                     .child(
-                        seg("doc-search", "search")
+                        seg("doc-search", "search").has_popup()
                             .tip_label(crate::shortcuts::keys(crate::settings::text("搜索(⌘ + J)")).into(), TipSide::Below)
                             .on_click(cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(FocusSearch), cx))),
                     )
@@ -2231,7 +2233,7 @@ impl Workspace {
                             // from this button's right edge.
                             seg("doc-more", "ellipsis")
                                 .relative()
-                                .selected(self.doc_menu)
+                                .has_popup().selected(self.doc_menu)
                                 .when(!self.doc_menu, |d| d.tip(crate::settings::tr("更多", "More"), None))
                                 .child(canvas(move |b, _, _| record_more.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
                                 // Toggle on mouse-down from the render-time state: the menu's outside-press

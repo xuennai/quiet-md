@@ -39,7 +39,7 @@
 </p>
 
 > [!NOTE]
-> Quiet está en **beta** y cambia rápido. Si encuentras un error o tienes una idea, [abre un issue](https://github.com/s1dashu/quiet-md/issues), o mejor aún, envía un pull request.
+> Quiet está en **beta** y cambia rápido. Si encuentras un error o tienes una idea, [abre un issue](https://github.com/s1dashu/quiet-md/issues). Por ahora preferimos issues antes que pull requests: tenemos poco tiempo para revisar PR.
 
 ## Por qué Quiet
 

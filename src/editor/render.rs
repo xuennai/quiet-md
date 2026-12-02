@@ -517,39 +517,7 @@ impl R<'_> {
             }
             // The default separator ('light'): a dotted rule, 1.5pt dots
             // every 5pt at half the text colour.
-            BlockKind::Divider => div()
-                .h(px(20.))
-                .w_full()
-                .child(
-                    canvas(
-                        |_, _, _| {},
-                        |b, _, window, _| {
-                            let y = b.center().y;
-                            let st = theme::style();
-                            let w = st.num("hr.width");
-                            match st.line("hr.style") {
-                                crate::themes::LineStyle::Dotted => {
-                                    let n = (f32::from(b.size.width) / 5.).floor() as usize;
-                                    let left = b.left() + (b.size.width - px(5. * n as f32 - 3.5)) / 2.;
-                                    for i in 0..n {
-                                        let x = left + px(5. * i as f32);
-                                        window.paint_quad(fill(Bounds::new(point(x, y - px(w / 2.)), size(px(w), px(w))), Theme::separator_dots()).corner_radii(px(w / 2.)));
-                                    }
-                                }
-                                crate::themes::LineStyle::Solid => window.paint_quad(fill(Bounds::new(point(b.left(), y - px(w / 2.)), size(b.size.width, px(w))), Theme::separator_dots())),
-                                crate::themes::LineStyle::Dashed => {
-                                    let mut x = b.left();
-                                    while x < b.right() {
-                                        window.paint_quad(fill(Bounds::new(point(x, y - px(w / 2.)), size(px(6.).min(b.right() - x), px(w))), Theme::separator_dots()));
-                                        x += px(10.);
-                                    }
-                                }
-                            }
-                        },
-                    )
-                    .size_full(),
-                )
-                .into_any_element(),
+            BlockKind::Divider => divider(20., Theme::separator_dots()),
             BlockKind::Image { .. } => self.image(b, env, cx),
             BlockKind::SubPageList => self.sub_page_list(b, cx),
             BlockKind::Countdown(c) => self.countdown(b, c, cx),
@@ -2189,33 +2157,75 @@ impl Editor {
     }
 }
 
+/// A divider (`hr`) in the theme's line style and width, centred in `height`.
+fn divider(height: f32, color: Hsla) -> AnyElement {
+    div()
+        .h(px(height))
+        .w_full()
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |b, _, window, _| {
+                    let y = b.center().y;
+                    let st = theme::style();
+                    let w = st.num("hr.width");
+                    match st.line("hr.style") {
+                        crate::themes::LineStyle::Dotted => {
+                            let n = (f32::from(b.size.width) / 5.).floor() as usize;
+                            let left = b.left() + (b.size.width - px(5. * n as f32 - 3.5)) / 2.;
+                            for i in 0..n {
+                                let x = left + px(5. * i as f32);
+                                window.paint_quad(fill(Bounds::new(point(x, y - px(w / 2.)), size(px(w), px(w))), color).corner_radii(px(w / 2.)));
+                            }
+                        }
+                        crate::themes::LineStyle::Solid => window.paint_quad(fill(Bounds::new(point(b.left(), y - px(w / 2.)), size(b.size.width, px(w))), color)),
+                        crate::themes::LineStyle::Dashed => {
+                            let mut x = b.left();
+                            while x < b.right() {
+                                window.paint_quad(fill(Bounds::new(point(x, y - px(w / 2.)), size(px(6.).min(b.right() - x), px(w))), color));
+                                x += px(10.);
+                            }
+                        }
+                    }
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
+}
+
 /// How long 放大 / 缩小's percentage stays before it fades (s).
 const ZOOM_BADGE: f32 = 1.;
 
 impl R<'_> {
 fn spec_for_feishu(&self, b: &Block, env: Env) -> TextSpec {
-        use crate::feishu_theme::{self as theme, Theme};
-
+        // The feishu base only supplies defaults: whatever the theme sets wins, as on craft.
+        let st = theme::style();
         let mut spec = TextSpec::body();
         if env.cell {
-            spec.size = crate::themes::doc_len(14.);
-            spec.line_height = crate::themes::doc_len(22.);
+            spec.size = theme::doc_len(st.num("table.size"));
+            spec.line_height = theme::doc_len(st.num("table.line-height"));
         }
         if let BlockKind::Heading { level, .. } = b.kind {
             let m = theme::heading_metrics(level);
-            spec.size = crate::themes::doc_len(m.size);
-            spec.line_height = crate::themes::doc_len(m.line_height);
-            spec.weight = FontWeight::MEDIUM;
+            spec.size = m.size;
+            spec.line_height = m.line_height;
+            spec.weight = theme::heading_weight(level);
             spec.letter_spacing = spec.size * -0.02;
-            if let Some(c) = crate::editor_theme::heading_color(level) { spec.color = c; }
+            if let Some(c) = theme::heading_color(level) { spec.color = c; }
+            let f = theme::heading_font(level);
+            if f != theme::body_font() { spec.font = Some(f); }
         }
         spec.dim_marks = env.quote;
+        if env.quote {
+            spec.italic = st.flag("quote.italic");
+        }
         if let Some(c) = env.color {
             spec.color = c;
         }
         if let BlockKind::Todo { done: true } = b.kind {
             spec.color = Theme::todo_done();
-            spec.strike_all = true;
+            spec.strike_all = st.flag("done.strike");
         }
         footnote_def_style(b, &mut spec, Theme::text_caption());
         spec
@@ -2232,8 +2242,6 @@ fn footnote_def_style(b: &Block, spec: &mut TextSpec, caption: Hsla) {
 
 impl R<'_> {
 pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, cx: &mut Context<Editor>) -> AnyElement {
-        use crate::feishu_theme::{self as theme, Theme};
-
         if !env.cell && !env.in_callout && !matches!(b.kind, BlockKind::Column { .. }) && !self.ghost {
             self.targets.borrow_mut().push(b.id);
         }
@@ -2241,15 +2249,20 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
             BlockKind::Text | BlockKind::Heading { .. } => self.text_block(b, env, cx),
             BlockKind::Bullet | BlockKind::Ordered { .. } | BlockKind::Todo { .. } => self.list_item(b, siblings, idx, env, cx),
             BlockKind::Code { lang, wrap, .. } => self.code_block(b, lang, *wrap, cx),
-            BlockKind::Quote => div()
-                .relative()
-                .pl(px(14.))
-                .child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).rounded(px(1.)).bg(Theme::quote_bar()))
-                .child(self.blocks(&b.children, Env { color: Some(Theme::text_caption()), quote: true, width: env.width - 14., ..env }, cx))
-                .into_any_element(),
+            BlockKind::Quote => {
+                let st = theme::style();
+                let (indent, bar) = (st.num("quote.indent"), st.num("quote.bar"));
+                div()
+                    .relative()
+                    .pl(px(indent))
+                    .child(div().absolute().left_0().top_0().bottom_0().w(px(bar)).rounded(px((bar / 2.).min(1.))).bg(Theme::quote_bar()))
+                    .child(self.blocks(&b.children, Env { color: st.color("quote.color").or(env.color), quote: true, width: env.width - indent, ..env }, cx))
+                    .into_any_element()
+            }
             BlockKind::Callout { emoji, bg, border, text_color, .. } => {
-                let bgc = bg.as_ref().and_then(|c| theme::callout_bg(&c.0)).unwrap_or(theme::c(0xfff5eb));
-                let bc = border.as_ref().and_then(|c| theme::callout_border(&c.0)).unwrap_or(theme::c(0xfed4a4));
+                // No colour of its own: the base's light orange, or the theme's.
+                let bgc = bg.as_ref().and_then(|c| theme::callout_bg(&c.0)).or_else(|| theme::callout_bg("light-orange")).unwrap_or(theme::c(0xfff5eb));
+                let bc = border.as_ref().and_then(|c| theme::callout_border(&c.0)).or_else(|| theme::callout_border("orange")).unwrap_or(theme::c(0xfed4a4));
                 let tc = text_color.as_ref().and_then(|c| theme::text_color(&c.0)).or(env.color);
                 let id = b.id;
                 // `.docx-callout-block.hovered` (handle menu open): `--B200` ring;
@@ -2257,12 +2270,14 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
                 // so the block tint shows.
                 let menu_on = matches!(&self.ed.menu, Some(Menu::Block { block, .. }) | Some(Menu::Add { block, .. }) if *block == id);
                 let selected = !menu_on && self.selected.contains(&id);
+                let st = theme::style();
                 div()
                     .relative()
                     .flex()
-                    .p(px(16.))
-                    .rounded(px(8.))
-                    .border_1()
+                    .px(px(st.num("callout.pad-x")))
+                    .py(px(st.num("callout.pad-y")))
+                    .rounded(px(st.num("callout.radius")))
+                    .map(|d| match st.num("callout.border").round() as i32 { ..=0 => d, 1 => d.border_1(), _ => d.border_2() })
                     .border_color(if menu_on {
                         Theme::code_hover_ring()
                     } else if selected {
@@ -2298,15 +2313,10 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
                                 }),
                             ),
                     )
-                    .child(div().flex_1().min_w_0().ml(px(8.)).child(self.blocks(&b.children, Env { color: tc, in_callout: true, width: env.width - 66., ..env }, cx)))
+                    .child(div().flex_1().min_w_0().ml(px(8.)).child(self.blocks(&b.children, Env { color: tc, in_callout: true, width: env.width - (2. * st.num("callout.pad-x") + 32. + 2. * st.num("callout.border").round().clamp(0., 2.)), ..env }, cx)))
                     .into_any_element()
             }
-            BlockKind::Divider => div()
-                .h(px(25.))
-                .flex()
-                .items_center()
-                .child(div().h(px(1.)).w_full().bg(Theme::line_divider()))
-                .into_any_element(),
+            BlockKind::Divider => divider(25., theme::style().color("hr.color").unwrap_or_else(Theme::line_divider)),
             BlockKind::Image { .. } => self.image(b, env, cx),
             BlockKind::SubPageList => self.sub_page_list(b, cx),
             BlockKind::Countdown(c) => self.countdown(b, c, cx),
@@ -2396,8 +2406,6 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
 
 impl R<'_> {
 fn text_block_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> AnyElement {
-        use crate::feishu_theme::Theme;
-
         let spec = self.spec_for(b, env);
         let placeholder = match b.kind {
             // Table cells never show the hint (only the caret does).
@@ -2449,8 +2457,6 @@ fn text_block_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> An
 
 impl R<'_> {
 fn list_item_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, cx: &mut Context<Editor>) -> AnyElement {
-        use crate::feishu_theme::Theme;
-
         let spec = self.spec_for(b, env);
         let lh = spec.line_height;
         let id = b.id;
@@ -2461,11 +2467,12 @@ fn list_item_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, 
             // Drawn rather than typeset so the dot size (5.5) and its centring
             // on the line don't depend on how the font's bullet glyph renders.
             BlockKind::Bullet => {
+                let c = theme::style().color("bullet.color").unwrap_or_else(Theme::primary);
                 let dot = div().size(px(5.5)).flex_none();
                 let dot = match env.depth % 3 {
-                    0 => dot.rounded_full().bg(Theme::primary()),
-                    1 => dot.rounded_full().border_1().border_color(Theme::primary()),
-                    _ => dot.size(px(5.)).bg(Theme::primary()),
+                    0 => dot.rounded_full().bg(c),
+                    1 => dot.rounded_full().border_1().border_color(c),
+                    _ => dot.size(px(5.)).bg(c),
                 };
                 div().w(px(18.)).when(!rtl, |d| d.pl(px(4.)).mr(px(6.))).when(rtl, |d| d.pr(px(4.)).ml(px(6.)).justify_end()).flex().child(dot).into_any_element()
             }
@@ -2485,26 +2492,29 @@ fn list_item_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, 
                 .whitespace_nowrap()
                 .font_family(crate::theme::NUMERAL_FONT)
                 .text_size(px(spec.size))
-                .text_color(Theme::primary())
+                .text_color(theme::style().color("number.color").unwrap_or_else(Theme::primary))
                 .child(core::ordered_marker(core::ordered_number(siblings, idx), env.depth))
                 .into_any_element(),
             _ => {
                 let done = matches!(b.kind, BlockKind::Todo { done: true });
+                let st = theme::style();
+                let box_size = st.num("task.size");
+                let check = st.color("task.check").unwrap_or_else(Theme::primary_500);
                 div()
                     .id(("todo", id.0))
-                    .size(px(16.))
+                    .size(px(box_size))
                     .when(!rtl, |d| d.mr(px(8.)))
                     .when(rtl, |d| d.ml(px(8.)))
-                    .rounded(px(4.))
+                    .rounded(px(st.num("task.radius")))
                     .border_1()
-                    .border_color(Theme::text())
+                    .border_color(st.color("task.border").unwrap_or_else(Theme::text))
                     .hover(|s| s.border_color(Theme::primary()))
                     .bg(crate::theme::raised(Theme::bg_body()))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .when(done, |d| d.child(icon("todo-check", 14., Theme::primary_500())))
+                    .when(done, |d| d.child(icon("todo-check", box_size * 0.875, check)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |e, _, window, cx| {
@@ -2552,16 +2562,15 @@ fn list_item_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, 
 
 impl R<'_> {
 fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<Editor>) -> AnyElement {
-        use crate::feishu_theme::{self as theme, Theme};
-
+        let st = theme::style();
         let id = b.id;
         let g = SharedString::from(format!("code-{}", id.0));
-        let line = crate::themes::doc_len(22.);
+        let line = theme::doc_len(st.num("pre.line"));
         let spec = TextSpec {
-            size: crate::themes::doc_len(14.),
+            size: theme::doc_len(st.num("pre.size")),
             line_height: line,
             weight: FontWeight::NORMAL,
-            color: Theme::text_code(),
+            color: st.color("pre.color").unwrap_or_else(Theme::text_code),
             mono: true,
             strike_all: false,
             wrap,
@@ -2702,15 +2711,15 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
         } else if selected {
             Theme::primary_500()
         } else {
-            Theme::line_border()
+            st.color("pre.border").unwrap_or_else(Theme::line_border)
         };
         div()
             .relative()
             .group(g.clone())
-            .rounded(px(8.))
+            .rounded(px(st.num("pre.radius")))
             .border_1()
             .border_color(border)
-            .when(!menu_on, |d| d.bg(Theme::bg_overlay()))
+            .when(!menu_on, |d| d.bg(st.color("pre.bg").unwrap_or_else(Theme::bg_overlay)))
             .when(menu_on, |d| {
                 d.child(outer_ring(Theme::code_hover_ring()))
             })
@@ -2794,7 +2803,9 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                         .pb(px(26.))
                         .pr(px(20.))
                         .flex()
-                        .child(
+                        // Without line numbers the text keeps the right edge's 20px inset.
+                        .when(!st.flag("pre.numbers"), |d| d.pl(px(20.)))
+                        .when(st.flag("pre.numbers"), |d| d.child(
                             // Number box spans x 0..36 of the outer block, text starts at 60.
                             div()
                                 .flex_none()
@@ -2803,17 +2814,17 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                                 .flex()
                                 .flex_col()
                                 .items_end()
-                                .font_family(theme::MONO_FONT)
+                                .font_family(theme::mono_font())
                                 .text_size(px(14.))
                                 .line_height(px(line))
-                                .text_color(Theme::text_caption())
+                                .text_color(st.color("pre.number-color").unwrap_or_else(Theme::text_caption))
                                 .children(
                                     rows_per_line
                                         .iter()
                                         .enumerate()
                                         .map(|(i, n)| div().h(px(line * *n as f32)).child(format!("{}", i + 1))),
                                 ),
-                        )
+                        ))
                         .child(self.code_column(id, wrap, el, 14.)),
                 )
             })
@@ -2824,13 +2835,13 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
 
 impl R<'_> {
 fn children_of_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> Div {
-
         if b.children.is_empty() || b.folded || self.flat == Some(b.id) {
             if b.children.is_empty() && !self.ghost && self.ed.drag_slot_at(Flow::In(b.id)) == Some(0) {
-                return div().pl(px(25.)).child(self.ed.slot_el());
+                return div().pl(px(theme::style().num("list.indent"))).child(self.ed.slot_el());
             }
             return div();
         }
-        div().pl(px(25.)).mt(px(8.)).child(self.blocks(&b.children, Env { depth: env.depth + 1, width: env.width - 25., ..env }, cx))
+        let indent = theme::style().num("list.indent");
+        div().pl(px(indent)).mt(px(theme::block_gap())).child(self.blocks(&b.children, Env { depth: env.depth + 1, width: env.width - indent, ..env }, cx))
     }
 }

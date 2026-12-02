@@ -50,8 +50,6 @@ pub fn gap(kind: &BlockKind) -> (f32, f32) {
 // Retain the user's hue while giving old saturated highlight colours the
 // same light/dark surface contrast as the document's other decorations.
 pub fn highlight(c: Hsla) -> Hsla { c }
-pub fn fill(name: Option<&str>) -> Hsla { name.and_then(theme::callout_bg).unwrap_or_else(transparent_black) }
-pub fn border(name: Option<&str>) -> Hsla { name.and_then(theme::callout_border).unwrap_or_else(transparent_black) }
 pub fn code_surface() -> Hsla { Theme::code_bg() }
 pub fn code_header() -> Hsla { Theme::code_gutter() }
 pub fn table_line() -> Hsla { Theme::line_border() }

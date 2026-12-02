@@ -25,7 +25,11 @@ static PARAGRAPH_FOCUS: AtomicBool = AtomicBool::new(false);
 static PREFS: RwLock<Option<Preferences>> = RwLock::new(None);
 
 /// The active document theme draws blocks the 飞书 way (else Craft's).
-pub fn feishu() -> bool { FEISHU.load(Ordering::Relaxed) }
+pub fn feishu() -> bool {
+    #[cfg(test)]
+    if let Some(f) = crate::themes::test_base() { return f }
+    FEISHU.load(Ordering::Relaxed)
+}
 pub(crate) fn set_base(feishu: bool) { FEISHU.store(feishu, Ordering::Relaxed); }
 /// 界面语言, in the order Settings lists them (English first, then the two Chinese).
 /// `ALL` keeps the variants' order: `LANG` holds a variant's index in it. Chinese strings are the keys:

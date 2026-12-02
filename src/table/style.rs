@@ -193,7 +193,7 @@ pub fn ghost_btn(id: impl Into<ElementId>, glyph: &str, label: impl Into<SharedS
 
 /// A toolbar tool (字段配置, 筛选…): its glyph; in use, its count beside it on `muted`.
 pub fn tool_btn(id: impl Into<ElementId>, glyph: &str, n: usize) -> Button {
-    let b = Button::ghost(id).icon(glyph.to_string()).selected(n > 0);
+    let b = Button::ghost(id).icon(glyph.to_string()).has_popup().selected(n > 0);
     if n > 0 { b.label(format!("{n}")).px(px(6.)) } else { b }
 }
 

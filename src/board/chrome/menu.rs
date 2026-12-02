@@ -34,7 +34,7 @@ pub(crate) fn dropdown_separator() -> MenuSeparator { MenuSeparator::new() }
 /// Top left (`.excalidraw-ui-top-left`): the hamburger and its menu.
 pub(crate) fn main_menu(me: &BoardView, window: &mut Window, cx: &mut Context<BoardView>) -> impl IntoElement {
     let open = matches!(pop(cx), Some(Pop::MainMenu | Pop::CanvasBackground));
-    let trigger = bar("board-main-menu-bar").child(Button::ghost("board-main-menu").sized(ButtonSize::Sm).icon("menu").selected(open)
+    let trigger = bar("board-main-menu-bar").child(Button::ghost("board-main-menu").sized(ButtonSize::Sm).icon("menu").has_popup().selected(open)
         .on_click(cx.listener(|_, _, _, cx| { let open = matches!(pop(cx), Some(Pop::MainMenu | Pop::CanvasBackground)); set_pop(if open { None } else { Some(Pop::MainMenu) }, cx) })));
     // the board sits in the note pane, under the app's header (which names it)
     let mut col = div().absolute().top(px(style::TOP_PADDING)).left(px(style::PADDING)).child(trigger);

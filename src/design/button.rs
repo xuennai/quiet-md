@@ -66,6 +66,7 @@ pub struct Button {
     icon_end: Option<SharedString>,
     label: Option<SharedString>,
     selected: bool,
+    has_popup: bool,
     disabled: bool,
     on_wash: bool,
     still: bool,
@@ -75,7 +76,7 @@ element!(Button, parent);
 
 impl Button {
     pub fn new(id: impl Into<ElementId>, variant: ButtonVariant) -> Self {
-        Button { base: div().id(id), variant, size: ButtonSize::Default, icon: None, editor: false, icon_end: None, label: None, selected: false, disabled: false, on_wash: false, still: false, optical: false }
+        Button { base: div().id(id), variant, size: ButtonSize::Default, icon: None, editor: false, icon_end: None, label: None, selected: false, has_popup: false, disabled: false, on_wash: false, still: false, optical: false }
     }
     pub fn primary(id: impl Into<ElementId>) -> Self { Self::new(id, ButtonVariant::Primary) }
     pub fn outline(id: impl Into<ElementId>) -> Self { Self::new(id, ButtonVariant::Outline) }
@@ -98,6 +99,9 @@ impl Button {
     /// Pressed or in use (a toolbar tool with a filter on, a menu's trigger while it is open:
     /// `aria-expanded` / `aria-pressed`): `muted` (one step up on a raised surface in the dark).
     pub fn selected(mut self, on: bool) -> Self { self.selected = on; self }
+    /// Opens a menu or a popover (`aria-haspopup`): it never sinks when pressed (shadcn's
+    /// `active:not-aria-[haspopup]:translate-y-px`), so what hangs from it opens where it rests.
+    pub fn has_popup(mut self) -> Self { self.has_popup = true; self }
     /// A ghost on a sidebar row that has its own hover wash: under the pointer and when on it takes
     /// `background` instead of `muted`, which on the wash over the glass sidebar reads as no step at
     /// all (docs/design/SHADCN_AUDIT.md).
@@ -127,7 +131,7 @@ impl RenderOnce for Button {
         };
         // `rounded-md`; `rounded-[min(var(--radius-md),8px)]` at xs and `…10px` at sm: 8 either way at R = 10
         let r = g.button_r.min(if sz == ButtonSize::Xs { 8. } else { 10. });
-        let (icon_l, icon_r, label_s, disabled, selected, editor) = (self.icon, self.icon_end, self.label, self.disabled, self.selected, self.editor);
+        let (icon_l, icon_r, label_s, disabled, selected, editor, has_popup) = (self.icon, self.icon_end, self.label, self.disabled, self.selected, self.editor, self.has_popup);
         let (still, optical) = (self.still, self.optical);
         // a ghost's fills: `muted` (`muted/50` under the pointer in the dark); on a raised surface in the dark, a step up
         let (ghost_hover, ghost_on) = if self.on_wash { (color::background(), color::background()) } else { super::toolbar::ghost_fills(false) };
@@ -148,8 +152,9 @@ impl RenderOnce for Button {
                 ButtonVariant::Destructive => d.bg(color::destructive_soft()).when(!disabled, |d| d.hover(|s| s.bg(color::destructive_hover()))),
                 ButtonVariant::Link => d.when(!disabled, |d| d.hover(|s| s.underline())),
             };
-            // `active:translate-y-px`, not on a menu's trigger (`aria-haspopup`): those come `selected` while open
-            let d = d.when(!disabled && !selected && !placed, |d| d.relative().active(|s| s.top(px(1.))));
+            // `active:not-aria-[haspopup]:translate-y-px` (shadcn style-vega's .cn-button): a menu's trigger never sinks,
+            // open or not; `selected` only paints
+            let d = d.when(!disabled && !has_popup && !placed, |d| d.relative().active(|s| s.top(px(1.))));
             d.when_some(icon_l, |d, n| d.child(if editor { crate::editor_ui::icon(&n, sz.icon(square), fg) } else { icon(&n, sz.icon(square), fg) }))
                 .when_some(label_s, |d, s| d.child(if optical { label(s).optical() } else { label(s) }))
                 .when_some(icon_r, |d, n| d.child(icon(&n, sz.icon(square), fg)))

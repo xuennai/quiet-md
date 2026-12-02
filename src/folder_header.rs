@@ -27,16 +27,16 @@ impl Workspace {
         let icon_btn = crate::ui::header_icon;
         // Menu state at render: a popover's outside press clears it on mouse-down, before a click would fire.
         let view_open = self.folder_page.view_menu;
-        let search = icon_btn("tb-search", "search")
+        let search = icon_btn("tb-search", "search").has_popup()
             .tip(tr("搜索文档", "Search documents"), Some(crate::shortcuts::hint("workspace::FocusSearch", "⌘ + J")))
             .on_click(cx.listener(|w, _, window, cx| w.open_search(window, cx)));
-        let display = icon_btn("page-view", if self.folder_page.grid { "view-grid" } else { "view-list" }).relative().selected(view_open).child(self.folder_page.track("page-view"))
+        let display = icon_btn("page-view", if self.folder_page.grid { "view-grid" } else { "view-list" }).relative().has_popup().selected(view_open).child(self.folder_page.track("page-view"))
             .when(!view_open, |d| d.tip(tr("显示", "View"), None))
             .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.folder_page.view_menu = !view_open; cx.notify(); }));
         // the folder's "…": its sidebar row's menu (`folder_row_menu`), 批量管理 first
         let more = {
             let (id, open) = (folder.to_string(), self.row_menu.as_ref().is_some_and(|m| m.from.as_deref() == Some(TB_MORE)));
-            icon_btn("tb-more", "ellipsis").relative().selected(open).child(self.folder_page.track("tb-more"))
+            icon_btn("tb-more", "ellipsis").relative().has_popup().selected(open).child(self.folder_page.track("tb-more"))
                 .when(!open, |d| d.tip(tr("更多", "More"), None))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| {
                     cx.stop_propagation();
@@ -49,11 +49,11 @@ impl Workspace {
         // its "+", last and in sight: the 新建 menu every "+" opens, 导入 at its end (`render_create_menu`)
         let primary = {
             let parent = Some(folder.to_string());
-            let open = self.create_menu.as_ref().is_some_and(|(_, pos)| self.folder_page.anchor("create-folder").is_some_and(|b| hang(b, Align::End, None).0 == *pos));
-            icon_btn("folder-new", "plus").relative().selected(open).child(self.folder_page.track("create-folder"))
+            let open = self.create_menu.as_ref().is_some_and(|m| m.2 == "create-folder");
+            icon_btn("folder-new", "plus").relative().has_popup().selected(open).child(self.folder_page.track("create-folder"))
                 .when(!open, |d| d.tip(tr("新建", "New"), Some(crate::shortcuts::hint("workspace::NewDoc", "⌘ + N"))))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| { let Some(b) = w.folder_page.anchor("create-folder") else { return }; let pos = hang(b, Align::End, None).0; w.create_menu = if w.create_menu.is_some() { None } else { Some((parent.clone(), pos)) }; cx.notify(); }))
+                .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| { let Some(b) = w.folder_page.anchor("create-folder") else { return }; let pos = hang(b, Align::End, None).0; w.create_menu = if open { None } else { Some((parent.clone(), pos, "create-folder".into())) }; cx.notify(); }))
         };
         let right = div().relative().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP))
             .child(primary).child(display).child(search).child(more).child(self.folder_page.track("tb-right"));

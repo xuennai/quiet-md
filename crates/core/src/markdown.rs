@@ -189,6 +189,8 @@ impl Writer<'_> {
             }
             format!("{head}\n{}", indent(&w.blocks(&b.children), "    "))
         };
+        // A paragraph or item whose words open like another block would read back as that block.
+        let text = if matches!(b.kind, BlockKind::Text | BlockKind::Bullet | BlockKind::Ordered { .. } | BlockKind::Todo { .. }) { hold_start(text) } else { text };
         match &b.kind {
             BlockKind::Text => nested(self, text),
             BlockKind::Heading { level, .. } => nested(self, format!("{} {text}", "#".repeat((*level).clamp(1, 6) as usize))),
@@ -196,7 +198,9 @@ impl Writer<'_> {
             BlockKind::Ordered { .. } => nested(self, format!("{seq}. {text}")),
             BlockKind::Todo { done } => nested(self, format!("- [{}] {text}", if *done { "x" } else { " " })),
             BlockKind::Code { lang, .. } => {
-                let lang = if lang.eq_ignore_ascii_case("plain text") { String::new() } else { lang.to_lowercase().replace(' ', "") };
+                // A label we know no language by (`dataview`) is written as it was read.
+                let lang = if lang.eq_ignore_ascii_case("plain text") { String::new() }
+                    else if crate::lang::LANGS.iter().any(|(n, ..)| n == lang) { lang.to_lowercase().replace(' ', "") } else { lang.clone() };
                 let fence = if b.text.text.contains("```") { "````" } else { "```" };
                 format!("{fence}{lang}\n{}\n{fence}", b.text.text)
             }
@@ -878,9 +882,14 @@ pub fn write_file_with(doc: &Document, front: &str, opts: &Options) -> Export {
     // Kept lines must still read back as the document; if a kept spacing
     // changes what a neighbour means, try again more strictly, then give up
     // on keeping anything.
+    // Edited blocks first keep only the escapes the reader needs (`least_escaped`), then all of them.
+    // Only when none of that reads back is the whole file written afresh, and
+    // not even then where the fresh form misreads too (a construct the writer
+    // cannot say): the file's untouched lines are worth more than a form that is wrong anyway.
     let body = match opts.original {
-        Some(original) => [false, true].into_iter().map(|strict| preserve(original, &pieces, &opts, strict))
-            .find(|body| reads_as(body, &canonical, &opts)).unwrap_or(canonical),
+        Some(original) => [(false, true), (true, true), (false, false), (true, false)].into_iter().map(|(strict, least)| preserve(original, &pieces, &opts, strict, least))
+            .find(|body| reads_as(body, &canonical, &opts))
+            .unwrap_or_else(|| if reads_as(&canonical, &canonical, &opts) { canonical } else { preserve(original, &pieces, &opts, false, true) }),
         None => canonical,
     };
     // A file opening with a `---` line would read back as front matter.
@@ -895,7 +904,7 @@ pub fn write_file_with(doc: &Document, front: &str, opts: &Options) -> Export {
 /// that matches one of the file's blocks (same text when written) is that
 /// block's lines as they are; between two such neighbours the file's own
 /// blank lines stay too. Only changed blocks take the written form.
-fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> String {
+fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool, least: bool) -> String {
     let (_, body) = front_matter(original.trim_start_matches('\u{feff}'));
     let eol = if body.contains("\r\n") { "\r\n" } else if body.contains('\n') || !body.contains('\r') { "\n" } else { "\r" };
     let (mut blocks, spans) = crate::paste::markdown_to_blocks_with_lines(body, crate::paste::Off { file: true, alt: true, ..Default::default() });
@@ -1007,6 +1016,10 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
         }
         match m {
             Some(k) => out.push_str(text_of(old[k].1)),
+            None if least => {
+                let was = at[j].map(|k| text_of(old[k].1)).unwrap_or_default();
+                out.push_str(&least_escaped(&p.text, was, opts).replace('\n', eol));
+            }
             None => out.push_str(&p.text.replace('\n', eol)),
         }
     }
@@ -1023,6 +1036,45 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
         }
     }
     out
+}
+
+/// `text` (one block as written) without the backslash escapes it reads
+/// back the same without: what this reader takes as words (`- [/]`,
+/// `#my_tag`, `<mark>`, `^[note]`) another app may take as syntax, and an
+/// edited block of a file says it as the file did. Escapes are tried one
+/// by one, the first 64 of them; the rest stay. An escape `was` (the
+/// block's lines before the edit) has before the same words stays too: the
+/// author wrote `\<b>` to show the tag.
+fn least_escaped(text: &str, was: &str, opts: &Options) -> String {
+    let escapes = |s: &str| -> Vec<usize> {
+        let mut at = vec![];
+        let mut it = s.char_indices().peekable();
+        while let Some((i, c)) = it.next() {
+            if c == '\\' && it.peek().is_some_and(|(_, n)| n.is_ascii_punctuation()) { at.push(i); it.next(); }
+        }
+        at
+    };
+    // An escape and the words after it, up to 12 bytes (fewer at the end of the block).
+    let key = |s: &str, i: usize| { let mut e = (i + 12).min(s.len()); while !s.is_char_boundary(e) { e -= 1; } s[i..e].to_string() };
+    let written: Vec<String> = escapes(was).into_iter().map(|i| key(was, i)).collect();
+    let at: Vec<usize> = escapes(text).into_iter().filter(|&i| !written.iter().any(|k| text[i..].starts_with(k.as_str()))).collect();
+    if at.is_empty() { return text.to_string(); }
+    let canonical = format!("{}\n", text.trim_end());
+    let without = |drop: &[usize]| -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut last = 0;
+        for &i in drop { out.push_str(&text[last..i]); last = i + 1; }
+        out.push_str(&text[last..]);
+        out
+    };
+    let ok = |drop: &[usize]| reads_as(&without(drop), &canonical, opts);
+    if ok(&at) { return without(&at); }
+    let mut drop: Vec<usize> = vec![];
+    for &i in at.iter().take(64) {
+        drop.push(i);
+        if !ok(&drop) { drop.pop(); }
+    }
+    without(&drop)
 }
 
 /// Pieces joined as written, ending in one line break.
@@ -1108,6 +1160,19 @@ fn hold_end(s: String) -> String {
         Some(c) => format!("{}&#{};", &s[..s.len() - c.len_utf8()], c as u32),
         None => s,
     }
+}
+
+/// `s` (a block's text as written) with what would open another block at
+/// its start escaped: `# `, `> `, `- `, `+ `, `1. `, `1) `, `---`.
+fn hold_start(s: String) -> String {
+    let rest = |n: usize| s[n..].chars().next().is_none_or(|c| c == ' ' || c == '\t');
+    let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+    let hashes = s.bytes().take_while(|&b| b == b'#').count();
+    let at = if hashes > 0 && rest(hashes) || s.starts_with('>')
+        || (s.starts_with('-') || s.starts_with('+')) && (rest(1) || s.trim_end().chars().all(|c| c == '-' || c == ' ')) { Some(0) }
+        else if (1..=9).contains(&digits) && matches!(s.as_bytes().get(digits), Some(b'.' | b')')) && rest(digits + 1) { Some(digits) }
+        else { None };
+    match at { Some(i) => format!("{}\\{}", &s[..i], &s[i..]), None => s }
 }
 
 fn escape(s: &str) -> String {
@@ -1227,7 +1292,10 @@ fn inline(t: &RichText, files: &mut impl FnMut(&InlineKind) -> Option<String>) -
             x = format!("**{x}**");
         }
         if let Some(url) = &m.link {
-            x = format!("[{x}]({})", url.replace(' ', "%20").replace(')', "%29"));
+            // A bare address reads back as this link: written so again.
+            let bare = !m.bold && !m.italic && !m.strike && !m.underline && !body.contains(char::is_whitespace)
+                && (url == body && (body.starts_with("https://") || body.starts_with("http://")) || body.starts_with("www.") && *url == format!("https://{body}"));
+            x = if bare { body.to_string() } else { format!("[{x}]({})", url.replace(' ', "%20").replace(')', "%29")) };
         }
         out.push_str(lead);
         out.push_str(&x);
@@ -1792,6 +1860,68 @@ mod tests {
         // CRLF files stay CRLF.
         let crlf = src.replace('\n', "\r\n");
         assert_eq!(preserved(&crlf, |_| {}), crlf);
+    }
+
+    /// A block edited in a file keeps what this reader takes as words but
+    /// Obsidian, Typora or a plugin may not: written back as it was, not escaped.
+    #[test]
+    fn edited_blocks_keep_what_the_reader_takes_as_words() {
+        let typed = |src: &str| {
+            let base = Path::new(if cfg!(windows) { "C:/notes" } else { "/notes" });
+            let mut doc = parse_file(src, "t", Some(base));
+            let b = doc.blocks.iter_mut().rev().find(|b| b.kind.has_text() && !b.text.is_empty()).unwrap();
+            b.text.push(" Z", Marks::default());
+            write_file_with(&doc, front_matter(src).0, &Options { base: Some(base), original: Some(src), ..Default::default() }).text
+        };
+        for src in ["- [/] half", "- [-] cancelled", "a #my_tag b", "text^[inline note] more",
+            "[a][r]", "line one\\", "==hi== %%note%% ^abc123", "Key:: value", "snake_case and 2*3"] {
+            assert_eq!(typed(&format!("{src}\n")), format!("{src} Z\n"), "{src}");
+        }
+        // CommonMark autolinks render as links and write back as bare URLs.
+        assert_eq!(typed("<https://a.b>\n"), "https://a.b Z\n");
+        // An escape the author wrote stays, though this reader would not need it.
+        assert_eq!(typed("say \\<b>hi\\</b>\n"), "say \\<b>hi\\</b> Z\n");
+        // A bare address stays bare (not `[url](url)`), its `_` unescaped.
+        assert_eq!(typed("see https://a.b/c_d x\n"), "see https://a.b/c_d x Z\n");
+        assert_eq!(typed("see www.a.bc x\n"), "see www.a.bc x Z\n");
+        // `~x~` is not an underline in a file (it is in a paste from Feishu).
+        assert_eq!(typed("a ~x~ b\n"), "a ~x~ b Z\n");
+        assert!(crate::paste::markdown_to_blocks("a ~x~ b", crate::paste::Off::default())[0].text.runs.iter().any(|r| r.marks.underline));
+        // A fence label we know no language by stays; one we know keeps its language.
+        assert_eq!(preserved("```dataview\nLIST\n```\n", |d| d.blocks[0].text = RichText::plain("TABLE x")), "```dataview\nTABLE x\n```\n");
+        assert_eq!(preserved("```DataviewJS\ndv\n```\n", |d| d.blocks[0].text = RichText::plain("dv.x")), "```DataviewJS\ndv.x\n```\n");
+        assert_eq!(preserved("```js\nx\n```\n", |d| d.blocks[0].text = RichText::plain("y")), "```javascript\ny\n```\n");
+    }
+
+    /// A paragraph or item that opens like another block is escaped there, so
+    /// it reads back as itself; an escape a file has there stays when edited.
+    #[test]
+    fn words_that_open_like_a_block_stay_words() {
+        let base = Path::new(if cfg!(windows) { "C:/notes" } else { "/notes" });
+        for t in ["# not a heading", "## two", "#", "1. not a list", "12) nor this", "- nor", "+ nor", "> not a quote", "---", "--"] {
+            let doc = Document { blocks: vec![Block::text(t), Block::new(BlockKind::Bullet, RichText::plain(t))], ..Default::default() };
+            let out = write_file(&doc, "", Some(base));
+            let back = parse_file(&out, "t", Some(base));
+            assert_eq!(back.blocks.iter().map(|b| (b.kind.clone(), b.text.text.clone())).collect::<Vec<_>>(),
+                [(BlockKind::Text, t.to_string()), (BlockKind::Bullet, t.to_string())], "{out}");
+        }
+        assert_eq!(write_file(&Document { blocks: vec![Block::text("#tag 2. x")], ..Default::default() }, "", Some(base)), "#tag 2. x\n");
+        assert_eq!(preserved("1\\. not a list\n", |d| d.blocks[0].text.push(" Z", Marks::default())), "1\\. not a list Z\n");
+        assert_eq!(preserved("\\# not a heading\n", |d| d.blocks[0].text.push(" Z", Marks::default())), "\\# not a heading Z\n");
+    }
+
+    /// Where not even the whole file written afresh would read back (the
+    /// writer cannot say what the file does), saving keeps the untouched lines
+    /// rather than rewriting all of them.
+    #[test]
+    fn untouched_lines_outlive_what_the_writer_cannot_say() {
+        let src = "- [ ] todo\n\n~x~ ~~y~~\n\n\n* star\n    indented\n";
+        let base = Path::new(if cfg!(windows) { "C:/notes" } else { "/notes" });
+        let mut doc = parse_file(src, "t", Some(base));
+        let i = doc.blocks.iter().position(|b| b.text.text == "star").unwrap();
+        doc.blocks[i].text.push(" Z", Marks::default());
+        let out = write_file_with(&doc, "", &Options { base: Some(base), original: Some(src), ..Default::default() }).text;
+        assert!(out.starts_with("- [ ] todo\n\n~x~ ~~y~~\n\n\n"), "{out}");
     }
 
     /// Random files and random edits: the saved file always reads back as

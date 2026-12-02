@@ -25,7 +25,7 @@ pub(crate) fn footer(me: &BoardView, cx: &mut Context<BoardView>) -> impl IntoEl
         .child(btn("board-undo").icon("arrow-undo").disabled(!u).when(u, |d| d.ex_tip_up(tr("撤销", "Undo"), Some(&shortcut("CtrlOrCmd+Z"))).on_click(run(BoardAction::Undo))))
         .child(btn("board-redo").icon("arrow-redo").disabled(!r).when(r, |d| d.ex_tip_up(tr("重做", "Redo"), Some(&shortcut("CtrlOrCmd+Shift+Z"))).on_click(run(BoardAction::Redo))));
     let open = me.help_open();
-    let help = bar("board-help-bar").child(btn("board-help").icon("circle-question").selected(open)
+    let help = bar("board-help-bar").child(btn("board-help").icon("circle-question").has_popup().selected(open)
         // no tooltip over the open dialog
         .when(!open, |d| d.ex_tip_up(tr("帮助", "Help"), Some("?")))
         .on_click(cx.listener(|me, _, _, cx| { let open = !me.help_open(); me.set_help_open(open, cx) })));

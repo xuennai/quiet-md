@@ -736,7 +736,7 @@ fn font_for(spec: &TextSpec, m: &Marks) -> Font {
 
 /// `strong { font-weight }` (700).
 fn bold_weight() -> FontWeight {
-    if crate::settings::feishu() { FontWeight::BOLD } else { FontWeight(theme::style().num("strong.weight")) }
+    FontWeight(theme::style().num("strong.weight"))
 }
 
 fn span_color(spec: &TextSpec, m: &Marks) -> Hsla {
@@ -753,6 +753,18 @@ fn span_color(spec: &TextSpec, m: &Marks) -> Hsla {
     };
     // Strikethrough: colour blended 35% toward the background.
     if m.strike && !crate::settings::feishu() { c.opacity(c.a * 0.65) } else { c }
+}
+
+/// A run's highlight, dimmed in a quote like its ink.
+fn mark_bg(spec: &TextSpec, m: &Marks) -> Option<Hsla> {
+    m.bg_color.as_ref().and_then(|c| theme::bg_color(&c.0)).map(|c| if spec.dim_marks { c.opacity(0.7) } else { c })
+}
+
+/// A run's ink and highlight as the page draws them. The folder page's cards colour their text
+/// with it too (`folder_page::thumb_runs`), so a note reads in the same colours in its card as open.
+pub fn run_colors(spec: &TextSpec, m: &Marks) -> (Hsla, Option<Hsla>) {
+    let (ink, bg) = (span_color(spec, m), mark_bg(spec, m));
+    (if bg.is_some() { crate::theme::on_mark(ink) } else { ink }, bg)
 }
 
 use crate::editor_ui::{cjk_punct_font, is_cjk_punct};
@@ -866,7 +878,7 @@ pub fn build_runs(
             let in_marked = marked.is_some_and(|mr| mr.start <= a && b <= mr.end && mr.start < mr.end);
             // `a { text-decoration: underline }`: links stay underlined, not
             // only while being edited.
-            let link_line = m.link.is_some() && !m.underline && !in_marked && !crate::settings::feishu() && theme::style().flag("a.underline");
+            let link_line = m.link.is_some() && !m.underline && !in_marked && theme::style().flag("a.underline");
             let underline = if link_line {
                 Some(UnderlineStyle { thickness: px(1.), color: Some(theme::style().color("a.underline-color").unwrap_or(color)), wavy: false })
             } else if in_marked || m.underline || (spec.link_underline && m.link.is_some()) {
@@ -898,7 +910,7 @@ pub fn build_runs(
             if m.code && !spec.mono {
                 font.weight = if m.bold { bold_weight() } else { FontWeight::NORMAL };
             }
-            let background_color = m.bg_color.as_ref().and_then(|c| theme::bg_color(&c.0)).map(|c| if spec.dim_marks { c.opacity(0.7) } else { c });
+            let background_color = mark_bg(spec, m);
             let fonts = match &spec.font_runs { Some(f) => f(&text.text[a..b]), None => vec![(b - a, font)] };
             for (len, font) in fonts {
                 runs.push(TextRun {
@@ -1236,7 +1248,7 @@ impl Element for RichTextElement {
                     let (pad, radius) = (theme::style().num("code.pad"), theme::style().num("code.radius"));
                     let r = Bounds::from_corners(point(r.left() - px(pad), r.top() + inset), point(r.right() + px(pad), r.bottom() - inset));
                     window.paint_quad(
-                        quad(r, px(radius), if crate::settings::feishu() { Theme::bg_overlay() } else { Theme::code_chip() }, px(1.), if crate::settings::feishu() { Theme::line_border() } else { Theme::code_chip_border() }, BorderStyle::Solid),
+                        quad(r, px(radius), if crate::settings::feishu() { theme::style().color("code.bg").unwrap_or_else(Theme::bg_overlay) } else { Theme::code_chip() }, px(1.), if crate::settings::feishu() { theme::style().color("code.border").unwrap_or_else(Theme::line_border) } else { Theme::code_chip_border() }, BorderStyle::Solid),
                     );
                 }
             }

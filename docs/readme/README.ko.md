@@ -39,7 +39,7 @@
 </p>
 
 > [!NOTE]
-> Quiet은 **베타** 단계이며 빠르게 바뀌고 있습니다. 버그를 발견했거나 아이디어가 있다면 [이슈를 남겨 주세요](https://github.com/s1dashu/quiet-md/issues). 풀 리퀘스트를 보내 주시면 더 좋습니다.
+> Quiet은 **베타** 단계이며 빠르게 바뀌고 있습니다. 버그를 발견했거나 아이디어가 있다면 [이슈를 남겨 주세요](https://github.com/s1dashu/quiet-md/issues). 지금은 PR을 검토할 여력이 부족해 풀 리퀘스트보다 이슈를 권장합니다.
 
 ## Quiet을 쓰는 이유
 

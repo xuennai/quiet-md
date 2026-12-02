@@ -548,7 +548,7 @@ impl R<'_> {
             } else {
                 cell.bg.as_ref().and_then(|x| theme::block_bg(&x.0)).or(header.then(Theme::table_header))
             };
-            let table_r = if crate::settings::feishu() { 0. } else { theme::style().num("table.radius") };
+            let table_r = theme::style().num("table.radius");
             let el = div()
                     .relative()
                     // (`row_span` / `col_span` would reset the start line.)

@@ -39,7 +39,7 @@
 </p>
 
 > [!NOTE]
-> Quiet is in **beta** and changing quickly. If you hit a bug or have an idea, please [open an issue](https://github.com/s1dashu/quiet-md/issues) — or better, send a pull request.
+> Quiet is in **beta** and changing quickly. If you hit a bug or have an idea, please [open an issue](https://github.com/s1dashu/quiet-md/issues) For now we prefer issues over pull requests: our bandwidth for reviewing PRs is limited.
 
 ## Why Quiet
 

@@ -5,7 +5,7 @@
 
 use crate::app::{Confirm, ConfirmCancel, ConfirmOk, Workspace};
 use crate::settings::display_title;
-use crate::search::doc_icon;
+use crate::search::doc_icon_named;
 use crate::store::{TRASH_DAYS, TrashEntry};
 use crate::design::{MenuItem, MenuLabel, MenuSeparator, Popover};
 pub(crate) use crate::ui::{ToastKind, list_header_text, row_hover, row_line};
@@ -21,6 +21,20 @@ struct PurgedTrash { errors: Vec<String> }
 
 /// 自动删除's choices; 自定义 steps through the days between them.
 const DAY_CHOICES: [u64; 5] = [1, 3, 7, 14, 30];
+
+/// A row's icon, the sidebar's for what it was: a folder's glyph, a file's
+/// (Markdown, 画板, 数据表), else the page's emoji or the page glyph.
+#[derive(Debug, PartialEq)]
+enum RowIcon<'a> { Emoji(&'a str), Glyph(&'static str) }
+
+fn row_icon(t: &TrashEntry) -> RowIcon<'_> {
+    match &t.icon {
+        _ if t.meta.folder.is_some() => RowIcon::Glyph("folder"),
+        _ if t.meta.named_by_file() => RowIcon::Glyph(crate::search::file_glyph(&t.meta)),
+        Some(e) => RowIcon::Emoji(e),
+        None => RowIcon::Glyph("doc"),
+    }
+}
 
 /// 剩余时间: whole days left before the automatic 彻底删除.
 fn remaining(deleted: u64, days: u64) -> String {
@@ -107,12 +121,12 @@ impl Workspace {
         // 自动删除: how long a page waits, a dropdown beside 清空回收站 (#410).
         let days = self.store.trash_days();
         let open = self.trash_days_menu;
-        let auto = Button::ghost("trash-days").no_drag().mr(px(4.)).selected(open)
+        let auto = Button::ghost("trash-days").no_drag().mr(px(4.)).has_popup().selected(open)
             .label(crate::localized_count!(days, "{} 天后自动删除", "Delete after {} day", "Delete after {} days", days)).icon_end("chevron-down")
             .relative().child(self.folder_page.track("trash-days"))
             .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.trash_menu = None; w.trash_days_menu = !open; cx.notify(); }));
         let header = page_header(self, "回收站", 26., cx).child(auto).children(empty).child(
-            crate::ui::header_icon("trash-search", "search")
+            crate::ui::header_icon("trash-search", "search").has_popup()
                 .tip_label(crate::shortcuts::keys(crate::settings::text("搜索(⌘ + J)")).into(), crate::ui::TipSide::Below)
                 .on_click(cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(crate::app::FocusSearch), cx))),
         );
@@ -160,7 +174,7 @@ impl Workspace {
             let more = Button::ghost(SharedString::from(slot.clone()))
                 .sized(ButtonSize::Xs)
                 .icon("ellipsis")
-                .selected(menu_open)
+                .has_popup().selected(menu_open)
                 .relative()
                 .child(canvas(move |b, _, _| { record.borrow_mut().insert(slot.clone(), b); }, |_, _, _, _| {}).absolute().inset_0())
                 .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
@@ -196,9 +210,9 @@ impl Workspace {
                             .pl(px(24.))
                             .flex()
                             .items_center()
-                            .child(match &t.icon {
-                                Some(e) => div().size(px(24.)).mr(px(10.)).flex_none().flex().items_center().justify_center().text_size(px(18.)).child(e.clone()),
-                                None => doc_icon(),
+                            .child(match row_icon(t) {
+                                RowIcon::Emoji(e) => div().size(px(24.)).mr(px(10.)).flex_none().flex().items_center().justify_center().text_size(px(18.)).child(e.to_string()),
+                                RowIcon::Glyph(g) => doc_icon_named(g),
                             })
                             .child(div().min_w_0().text_size(px(15.)).line_height(px(22.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title))),
                     )
@@ -665,5 +679,26 @@ impl Workspace {
             .with_priority(3)
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RowIcon, TrashEntry, row_icon};
+    use crate::store::{DocKind, Meta};
+
+    fn entry(meta: Meta, icon: Option<&str>) -> TrashEntry {
+        TrashEntry { id: "x".into(), title: "t".into(), icon: icon.map(Into::into), deleted: 0, parent: None, meta }
+    }
+
+    #[test]
+    fn rows_show_what_they_were() {
+        let folder = Meta { folder: Some("夹".into()), ..Default::default() };
+        assert_eq!(row_icon(&entry(folder, None)), RowIcon::Glyph("folder"));
+        assert_eq!(row_icon(&entry(Meta::default(), None)), RowIcon::Glyph("doc"));
+        assert_eq!(row_icon(&entry(Meta::default(), Some("🌱"))), RowIcon::Emoji("🌱"));
+        assert_eq!(row_icon(&entry(Meta { markdown: true, ..Default::default() }, None)), RowIcon::Glyph("doc-md"));
+        assert_eq!(row_icon(&entry(Meta { kind: DocKind::Board, ..Default::default() }, None)), RowIcon::Glyph("board"));
+        assert_eq!(row_icon(&entry(Meta { kind: DocKind::Table, ..Default::default() }, None)), RowIcon::Glyph("doc-table"));
     }
 }

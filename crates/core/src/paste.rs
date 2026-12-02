@@ -829,8 +829,19 @@ fn table(n: &Handle, ctx: &Ctx) -> Option<Block> {
 pub fn markdown_to_blocks(text: &str, off: Off) -> Vec<Block> {
     let text = normalize_markdown_lines(text);
     let lines = markdown_lines(&text);
+    let _file = FileRules::set(off.file);
     md_blocks(&lines, off, None)
 }
+
+thread_local! { static FILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// While a whole file is read (`Off::file`), its own rules: `~x~` is the text
+/// itself (Obsidian, Typora and GitHub never read it as an underline, which a
+/// paste from Feishu means by it). Restores the previous setting when dropped.
+struct FileRules(bool);
+impl FileRules {
+    fn set(on: bool) -> Self { FileRules(FILE.with(|f| f.replace(on))) }
+}
+impl Drop for FileRules { fn drop(&mut self) { FILE.with(|f| f.set(self.0)) } }
 
 /// `markdown_to_blocks`, and the lines (`[start, end)` of `text` split at
 /// `\n`, CRs removed) each top-level block was read from.
@@ -838,6 +849,7 @@ pub fn markdown_to_blocks_with_lines(text: &str, off: Off) -> (Vec<Block>, Vec<(
     let text = normalize_markdown_lines(text);
     let lines = markdown_lines(&text);
     let mut spans = vec![];
+    let _file = FileRules::set(off.file);
     let blocks = md_blocks(&lines, off, Some(&mut spans));
     (blocks, spans)
 }
@@ -1119,7 +1131,10 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
                 code.push(dedent(lines[j], ind));
                 j += 1;
             }
-            let lang = crate::lang::resolve(info.split_whitespace().next().unwrap_or("")).to_string();
+            // A file's fence keeps its label as written when it names no language we know
+            // (`dataview`, `query`, a plugin's): guessing one would rewrite it on the next save.
+            let word = info.split_whitespace().next().unwrap_or("");
+            let lang = if off.file { crate::lang::from_token(word) } else { crate::lang::resolve(word).to_string() };
             out.push(Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false }, RichText::plain(code.join("\n"))));
             i = j + 1;
             last_list = false;
@@ -1286,7 +1301,7 @@ fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)>
                         CodeBlockKind::Indented => "",
                         CodeBlockKind::Fenced(ref info) => info.split_whitespace().next().unwrap_or(""),
                     };
-                    let lang = crate::lang::resolve(info).to_string();
+                    let lang = if off.file { crate::lang::from_token(info) } else { crate::lang::resolve(info).to_string() };
                     let code = code.strip_suffix('\n').unwrap_or(&code);
                     let block = Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false }, RichText::plain(code));
                     fragments.push((start, end, vec![block]));
@@ -1719,6 +1734,8 @@ fn commonmark_inline(s: &str) -> Option<RichText> {
                     Tag::Strikethrough => {
                         if raw.starts_with("~~") && raw.ends_with("~~") {
                             m.strike = true;
+                        } else if FILE.with(|f| f.get()) {
+                            return None;
                         } else {
                             let before = source.get(2..range.start)?.chars().next_back();
                             let after = source[range.end..].chars().next();
@@ -1956,9 +1973,11 @@ fn legacy_md_inline(s: &str) -> RichText {
         }
         if matches!(c, '*' | '_' | '~') {
             let n = rest.bytes().take_while(|&b| b == c as u8).count();
-            let underline = c == '~' && n == 1;
+            let underline = c == '~' && n == 1 && !FILE.with(|f| f.get());
             let span = if underline {
                 find_underline_close(&rest[1..]).map(|end| (i + end + 2, 1))
+            } else if c == '~' && n == 1 {
+                None
             } else {
                 spans.get(&i).copied().filter(|&(_, width)| width != 0)
             };

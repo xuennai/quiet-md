@@ -35,7 +35,7 @@ blockquote { border-left: 3px solid var(--accent); }
 
 ## Selectors and properties
 
-Themes with `--theme-base: feishu` use Feishu block rendering. The last column lists properties this renderer applies. A check mark means all listed properties apply. Settings flags other declarations as inactive.
+Themes with `--theme-base: feishu` use Feishu block rendering. The base only supplies defaults: every property and named color a theme sets overrides it, on either base. The last column lists what the Feishu renderer applies. A check mark means all listed properties apply. Settings flags other declarations as inactive.
 
 | Selector | Properties | Controls | Feishu |
 |---|---|---|---|
@@ -44,25 +44,25 @@ Themes with `--theme-base: feishu` use Feishu block rendering. The last column l
 | `::selection` | `background-color` | Selected text background | ✓ |
 | `p` | `margin-bottom` | Space between blocks | ✓ |
 | `.title` | `font-family` `font-size` `line-height` `font-weight` `color` | Document title | ✓ |
-| `h1`–`h9` | `font-family` `font-size` `line-height` `font-weight` `color` `margin-top` `margin-bottom` | Heading levels | Size, line height, weight, color and margins |
-| `strong` (`b`) | `font-weight` `color` | Bold text | Color only |
+| `h1`–`h9` | `font-family` `font-size` `line-height` `font-weight` `color` `margin-top` `margin-bottom` | Heading levels | ✓ |
+| `strong` (`b`) | `font-weight` `color` | Bold text | ✓ |
 | `em` (`i`) | `color` | Italic text. Inside bold text, the `strong` color applies. | ✓ |
-| `a` | `color` `text-decoration` (`underline` / `none`) `text-decoration-color` | Links. With `underline`, the line is always visible. | Color only |
+| `a` | `color` `text-decoration` (`underline` / `none`) `text-decoration-color` | Links. With `underline`, the line is always visible. | ✓ |
 | `a:hover` | `color` | Hovered link | ✓ |
-| `code` | `color` `background-color` `border-color` `border-radius` `padding-left` | Inline code. `padding-left` widens the background on both sides without moving the text. | Color, radius and padding |
-| `pre` | `font-family` `font-size` `line-height` `color` `background-color` `border-color` `border-radius` | Code blocks | Colors and font |
-| `.line-numbers` | `display` (`block` / `none`) `color` `background-color` | Code block line numbers | Colors |
+| `code` | `color` `background-color` `border-color` `border-radius` `padding-left` | Inline code. `padding-left` widens the background on both sides without moving the text. | ✓ |
+| `pre` | `font-family` `font-size` `line-height` `color` `background-color` `border-color` `border-radius` | Code blocks | ✓ |
+| `.line-numbers` | `display` (`block` / `none`) `color` `background-color` | Code block line numbers | `display` and `color` |
 | `.token.comment` `.token.keyword` `.token.tag` `.token.string` `.token.number` `.token.boolean` `.token.class-name` `.token.attr-name` `.token.function` | `color` | Syntax highlighting using Prism class names | ✓ |
-| `blockquote` | `border-left` (or `border-left-width` / `-color`) `padding-left` `color` `font-style` | Quote rule, indentation and text | Rule color only |
-| `ul` | `padding-left` | Child indentation | |
-| `ul li::marker` / `ol li::marker` / `li::marker` | `color` | Bullet and list number colors | |
-| `.task` (`input[type=checkbox]`) | `width` (also sets height) `border-radius` `border-color` | Task checkbox | Border color only |
-| `.task:checked` | `background-color` `color` | Checked background and checkmark | |
-| `.task-done` | `color` `text-decoration` (`line-through` / `none`) | Completed task text | Color only |
-| `hr` | `border-top` (or `border-top-style` `-width` `-color`) | Divider (`dotted` / `solid` / `dashed`) | Color only |
-| `table` (`td`) | `font-size` `line-height` `border-color` `border-radius` | Table text and rules | Border color only |
+| `blockquote` | `border-left` (or `border-left-width` / `-color`) `padding-left` `color` `font-style` | Quote rule, indentation and text | ✓ |
+| `ul` | `padding-left` | Child indentation | ✓ |
+| `ul li::marker` / `ol li::marker` / `li::marker` | `color` | Bullet and list number colors | ✓ |
+| `.task` (`input[type=checkbox]`) | `width` (also sets height) `border-radius` `border-color` | Task checkbox | ✓ |
+| `.task:checked` | `background-color` `color` | Checked background and checkmark | `color` (the checkmark; the box stays unfilled) |
+| `.task-done` | `color` `text-decoration` (`line-through` / `none`) | Completed task text | ✓ |
+| `hr` | `border-top` (or `border-top-style` `-width` `-color`) | Divider (`dotted` / `solid` / `dashed`) | ✓ |
+| `table` (`td`) | `font-size` `line-height` `border-color` `border-radius` | Table text and rules | ✓ |
 | `th` | `background-color` | Header background | ✓ |
-| `.callout` | `border-radius` `border-width` `padding` (top / left) | Callout blocks | |
+| `.callout` | `border-radius` `border-width` `padding` (top / left) | Callout blocks | ✓ |
 
 ### Named colors in `:root`
 
