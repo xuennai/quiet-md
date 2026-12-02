@@ -10,9 +10,13 @@ pub fn html_to_blocks(html: &str) -> Vec<Block> {
 }
 
 fn read_html(html: &str, off: Off) -> Vec<Block> {
+    read_html_with_seq(html, off, std::rc::Rc::new(std::cell::Cell::new(0)))
+}
+
+fn read_html_with_seq(html: &str, off: Off, row_seq: std::rc::Rc<std::cell::Cell<u64>>) -> Vec<Block> {
     let Some((dom, body)) = html_document_and_body(html) else { return vec![] };
     let mut out = vec![];
-    container(&body, &Ctx { file: off.file, alt: off.alt, ..Ctx::default() }, &mut out);
+    container(&body, &Ctx { file: off.file, alt: off.alt, row_seq, ..Ctx::default() }, &mut out);
     // Markdown typed into another app's rich text still converts (inline).
     if !off.file && !has_class(&dom.document, "lark-doc") {
         reparse_markdown(&mut out);
@@ -112,6 +116,15 @@ struct Ctx {
     align: Option<Align>,
     file: bool,
     alt: bool,
+    row_seq: std::rc::Rc<std::cell::Cell<u64>>,
+}
+
+impl Ctx {
+    fn next_row(&self) -> u64 {
+        let n = self.row_seq.get() + 1;
+        self.row_seq.set(n);
+        n
+    }
 }
 
 fn tag(n: &Handle) -> Option<String> {
@@ -426,12 +439,17 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                     let before = out.len();
                     container(n, &bctx, out);
                     // Inline badge/button strips (`<p><img ...><img ...></p>`) use `alt`
-                    // as accessibility text, not as visible captions under each badge.
-                    if out[before..].iter().filter(|b| matches!(b.kind, BlockKind::Image { .. })).count() >= 2 {
+                    // as accessibility text, not as visible captions under each badge,
+                    // and lay out horizontally in a single wrapping row.
+                    if out[before..].len() >= 2
+                        && out[before..].iter().all(|b| matches!(b.kind, BlockKind::Image { .. }) && b.inline_row.is_none())
+                    {
+                        let group = ctx.next_row();
                         for b in &mut out[before..] {
                             if let BlockKind::Image { caption, .. } = &mut b.kind {
                                 *caption = None;
                             }
+                            b.inline_row = Some(group);
                         }
                     }
                     // Big text (a styled title) reads as a heading 1.
@@ -1234,6 +1252,7 @@ fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)>
     let starts: Vec<_> = std::iter::once(0).chain(source.match_indices('\n').map(|(i, _)| i + 1)).collect();
     let line_start = |byte| starts.partition_point(|&start| start <= byte) - 1;
     let mut fragments = vec![];
+    let row_seq = std::rc::Rc::new(std::cell::Cell::new(0));
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_MATH | Options::ENABLE_WIKILINKS;
     let parser = Parser::new_ext(&source, options);
@@ -1243,7 +1262,7 @@ fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)>
             Event::Start(Tag::HtmlBlock) => {
                 let start = line_start(span.start);
                 if off.file && source[starts[start]..span.start].trim().is_empty() {
-                    fragments.push((start, line_start(span.end - 1) + 1, read_html(&source[span], off)));
+                    fragments.push((start, line_start(span.end - 1) + 1, read_html_with_seq(&source[span], off, row_seq.clone())));
                 }
                 for (event, _) in events.by_ref() {
                     if event == Event::End(TagEnd::HtmlBlock) { break; }
@@ -1375,7 +1394,7 @@ fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)>
                     rendered.push(Event::End(closing));
                     let mut fragment = String::new();
                     html::push_html(&mut fragment, rendered.into_iter());
-                    fragments.push((start, end, read_html(&fragment, off)));
+                    fragments.push((start, end, read_html_with_seq(&fragment, off, row_seq.clone())));
                 }
             }
             _ => {}
@@ -2395,11 +2414,16 @@ mod tests {
     fn markdown_html_badge_strip_drops_per_badge_captions() {
         let off = super::Off { file: true, alt: true, ..Default::default() };
         let blocks = super::markdown_to_blocks(
-            "<p align=\"center\">\n  <img src=\"https://img.shields.io/badge/a-1-blue\" alt=\"One\">\n  <img src=\"https://img.shields.io/badge/b-2-orange\" alt=\"Two\">\n</p>",
+            "<p align=\"center\">\n  <img src=\"https://img.shields.io/badge/a-1-blue\" alt=\"One\">\n  <img src=\"https://img.shields.io/badge/b-2-orange\" alt=\"Two\">\n</p>\n\n<p align=\"center\">\n  <img src=\"docs/images/a.svg\" height=\"56\" alt=\"A\">\n  <img src=\"docs/images/b.svg\" height=\"56\" alt=\"B\">\n</p>",
             off,
         );
-        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks.len(), 4);
         assert!(blocks.iter().all(|b| matches!(&b.kind, crate::model::BlockKind::Image { caption: None, .. })));
+        assert!(blocks[0].inline_row.is_some());
+        assert_eq!(blocks[0].inline_row, blocks[1].inline_row);
+        assert!(blocks[2].inline_row.is_some());
+        assert_eq!(blocks[2].inline_row, blocks[3].inline_row);
+        assert_ne!(blocks[0].inline_row, blocks[2].inline_row);
     }
 
     #[test]

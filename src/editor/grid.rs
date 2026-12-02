@@ -48,6 +48,13 @@ pub(super) fn item_containing(items: &[Item], blocks: &[Block], id: BlockId) -> 
         .enumerate()
         .filter_map(|(i, it)| match it {
             Item::Block { path, .. } if chain.starts_with(path) => Some((path.len(), i)),
+            Item::ImageRow { parent, range, .. }
+                if chain.len() > parent.len()
+                    && chain.starts_with(parent)
+                    && range.contains(&chain[parent.len()]) =>
+            {
+                Some((parent.len() + 1, i))
+            }
             _ => None,
         })
         .max()

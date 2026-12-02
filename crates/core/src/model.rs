@@ -932,6 +932,9 @@ pub struct Block {
     /// Collapsed (`folded="true"`): hides children, and for a heading its
     /// section too.
     pub folded: bool,
+    /// Non-zero when consecutive images came from the same HTML paragraph/strip
+    /// (e.g. badge bars or button rows) and should lay out horizontally.
+    pub inline_row: Option<u64>,
 }
 
 impl Block {
@@ -944,6 +947,7 @@ impl Block {
             bg: None,
             children: vec![],
             folded: false,
+            inline_row: None,
         }
     }
 

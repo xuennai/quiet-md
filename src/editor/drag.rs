@@ -147,6 +147,9 @@ fn rows_before(items: &[Item], p: &[usize]) -> usize {
     items.partition_point(|it| match it {
         Item::Header => true,
         Item::Block { path, .. } => path.as_slice() < p,
+        Item::ImageRow { parent, range, .. } => {
+            parent.iter().copied().chain(std::iter::once(range.start)).lt(p.iter().copied())
+        }
         Item::Below => false,
     })
 }
@@ -156,6 +159,9 @@ fn rows_after(items: &[Item], p: &[usize]) -> usize {
     items.partition_point(|it| match it {
         Item::Header => true,
         Item::Block { path, .. } => path.as_slice() < p || path.starts_with(p),
+        Item::ImageRow { parent, range, .. } => {
+            parent.starts_with(p) || parent.iter().copied().chain(std::iter::once(range.start)).le(p.iter().copied())
+        }
         Item::Below => false,
     })
 }
@@ -366,7 +372,7 @@ impl Editor {
         // The margin that goes with them: below them (above the block
         // after), or above them when they end their list.
         let gap = match run {
-            Some(Run { flow: Flow::Rows, at, end }) => [end, at].iter().find_map(|i| match self.items.get(*i) { Some(Item::Block { gap, .. }) => Some(*gap), _ => None }).unwrap_or(0.),
+            Some(Run { flow: Flow::Rows, at, end }) => [end, at].iter().find_map(|i| match self.items.get(*i) { Some(Item::Block { gap, .. } | Item::ImageRow { gap, .. }) => Some(*gap), _ => None }).unwrap_or(0.),
             Some(Run { flow: Flow::In(p), at, end }) => self.core.block(p).map_or(0., |p| {
                 let gaps = visible_with_gaps(&p.children, TOP);
                 gaps.iter().find(|(i, _)| *i >= end).or(gaps.iter().find(|(i, _)| *i == at)).map_or(0., |(_, g)| *g)

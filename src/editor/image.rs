@@ -872,6 +872,14 @@ fn error_el(w: f32, h: f32, missing: bool, blocked: bool, border: Hsla, retry: O
 
 impl R<'_> {
     pub(super) fn image(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> AnyElement {
+        self.image_el(b, env, false, cx)
+    }
+
+    pub(super) fn image_inline(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> AnyElement {
+        self.image_el(b, env, true, cx)
+    }
+
+    fn image_el(&self, b: &Block, env: Env, inline: bool, cx: &mut Context<Editor>) -> AnyElement {
         let BlockKind::Image { src, width, height, caption, link, crop, .. } = &b.kind else { return div().into_any_element() };
         let ed = self.ed;
         let ui = &ed.img;
@@ -883,6 +891,7 @@ impl R<'_> {
         let source = ui.resolve(src);
         let natural = match &source {
             Src::Local(p) => ui.dims(p),
+            _ if inline && width.is_none() && height.is_none() => Some((100., 28.)),
             _ => None,
         };
         let g = geometry(*width, *height, *crop, natural, container);
@@ -936,6 +945,13 @@ impl R<'_> {
                     )
                     .into_any_element()
             }
+            Src::Pending if inline => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(spinning("img-loading", bh.clamp(14., 28.), theme::c(craft::N400), 2.))
+                .into_any_element(),
             Src::Pending => loading_el(),
             Src::Missing => error_el(bw, bh, true, false, ring, None),
             Src::Failed => error_el(bw, bh, false, false, ring, Some(retry)),
@@ -1048,6 +1064,10 @@ impl R<'_> {
                 )
                 .into_any_element()
         });
+        let item = div().flex_none().flex().flex_col().w(px(bw)).child(image_box).children(caption_el);
+        if inline {
+            return item.into_any_element();
+        }
         div()
             .w_full()
             .flex()
@@ -1057,7 +1077,7 @@ impl R<'_> {
                 Align::Right => d.justify_end(),
             })
             .when(show_caption, |d| d.pb(px(4.)))
-            .child(div().flex().flex_col().w(px(bw)).child(image_box).children(caption_el))
+            .child(item)
             .into_any_element()
     }
 

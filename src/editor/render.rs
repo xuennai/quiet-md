@@ -55,6 +55,9 @@ pub(super) enum Item {
     /// above it. The children of text, heading and list blocks get rows of
     /// their own, so a long nested list doesn't make one huge row.
     Block { path: Vec<usize>, gap: f32 },
+    /// Consecutive sibling images from the same HTML paragraph/strip,
+    /// laid out horizontally in a single wrapping row.
+    ImageRow { parent: Vec<usize>, range: std::ops::Range<usize>, gap: f32 },
     /// The click area below the last block.
     Below,
 }
@@ -87,6 +90,25 @@ impl Editor {
     }
 }
 
+/// End index (exclusive in `visible`) when `visible[k]` opens a horizontal
+/// strip of 2+ consecutive sibling images sharing the same `inline_row`.
+fn image_row_end(list: &[Block], visible: &[(usize, f32)], k: usize) -> Option<usize> {
+    let ix = visible[k].0;
+    let group = list[ix].inline_row?;
+    if !matches!(list[ix].kind, BlockKind::Image { .. }) {
+        return None;
+    }
+    let mut end = k + 1;
+    while end < visible.len()
+        && visible[end].0 == visible[end - 1].0 + 1
+        && list[visible[end].0].inline_row == Some(group)
+        && matches!(list[visible[end].0].kind, BlockKind::Image { .. })
+    {
+        end += 1;
+    }
+    (end - k >= 2).then_some(end)
+}
+
 /// Text, heading and list blocks whose children are drawn as separate rows.
 pub(super) fn flattens(b: &Block) -> bool {
     !b.children.is_empty()
@@ -108,6 +130,7 @@ fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, String>, h: &mu
     b.text.text.len().hash(h);
     b.text.runs.len().hash(h);
     b.folded.hash(h);
+    b.inline_row.hash(h);
     match &b.kind {
         BlockKind::Heading { level, .. } => (level, orders.get(&b.id)).hash(h),
         BlockKind::Code { wrap, show_code, .. } => (wrap, show_code).hash(h),
@@ -347,10 +370,22 @@ impl R<'_> {
         // While blocks move: the container these are in, to make room in.
         let flow = list.first().filter(|_| !self.ghost && self.ed.drag_fx_live()).and_then(|b| self.ed.core.parent_of(b.id)).map(|p| Flow::In(p.id));
         let mut slot = flow.and_then(|f| self.ed.drag_slot_at(f));
-        for (i, gap) in visible_with_gaps(list, env) {
+        let visible = visible_with_gaps(list, env);
+        let mut k = 0;
+        while k < visible.len() {
+            let (i, gap) = visible[k];
             if slot.is_some_and(|at| at <= i) {
                 slot = None;
                 col = col.child(self.ed.slot_el());
+            }
+            if let Some(end) = image_row_end(list, &visible, k) {
+                let range = i..visible[end - 1].0 + 1;
+                let el = div()
+                    .mt(px(gap))
+                    .child(self.image_row(&list[range], Env { root: false, ..env }, cx));
+                col = col.child(Shift::wrap(el, flow.and_then(|f| self.ed.drawn_shift(f, i, list[i].id))));
+                k = end;
+                continue;
             }
             // Nested rows are drawn here rather than by `render_item`, so the
             // 版本历史 tint has to be applied on this wrapper.
@@ -359,11 +394,46 @@ impl R<'_> {
                 .when_some(self.ed.mark_fill(list[i].id), |d, fill| d.rounded(px(3.)).bg(fill))
                 .child(self.block(&list[i], list, i, Env { root: false, ..env }, cx));
             col = col.child(Shift::wrap(el, flow.and_then(|f| self.ed.drawn_shift(f, i, list[i].id))));
+            k += 1;
         }
         if slot.is_some() {
             col = col.child(self.ed.slot_el());
         }
         col
+    }
+
+    fn image_row(&self, slice: &[Block], env: Env, cx: &mut Context<Editor>) -> Div {
+        let align = slice.first().map_or(Align::Center, |b| b.align);
+        let mut row = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(8.))
+            .gap_y(px(8.))
+            .map(|d| match align {
+                Align::Left => d.justify_start(),
+                Align::Center => d.justify_center(),
+                Align::Right => d.justify_end(),
+            });
+        for b in slice {
+            if !env.cell && !env.in_callout && !self.ghost {
+                self.targets.borrow_mut().push(b.id);
+            }
+            let selected = self.selected.contains(&b.id);
+            let item = div()
+                .relative()
+                .flex_none()
+                .child(self.image_inline(b, env, cx))
+                .child(record_bounds(b.id, self.bounds.clone()))
+                .when(!self.ghost && self.ed.is_dragged(b.id), |d| d.opacity(0.))
+                .when(selected, |d| {
+                    let (tint, r) = self.ed.block_tint();
+                    d.child(div().absolute().inset_0().rounded(px(r)).bg(tint))
+                });
+            row = row.child(item);
+        }
+        row
     }
 
     pub(super) fn block(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, cx: &mut Context<Editor>) -> AnyElement {
@@ -1242,9 +1312,26 @@ impl Editor {
         let orders = &self.heading_orders;
         #[allow(clippy::too_many_arguments)]
         fn rows(list: &[Block], orders: &rustc_hash::FxHashMap<BlockId, String>, path: &mut Vec<usize>, lead: f32, seed: u64, items: &mut Vec<Item>, keys: &mut Vec<u64>) {
-            for (n, (ix, gap)) in visible_with_gaps(list, TOP).into_iter().enumerate() {
+            let visible = visible_with_gaps(list, TOP);
+            let mut k = 0;
+            while k < visible.len() {
+                let (ix, gap) = visible[k];
                 // A nested column starts 8px below its parent (`children_of`).
-                let gap = gap + if n == 0 { lead } else { 0. };
+                let gap = gap + if k == 0 { lead } else { 0. };
+                if let Some(end) = image_row_end(list, &visible, k) {
+                    let range = ix..visible[end - 1].0 + 1;
+                    let mut h = FxHasher::default();
+                    seed.hash(&mut h);
+                    gap.to_bits().hash(&mut h);
+                    path.len().hash(&mut h);
+                    for b in &list[range.clone()] {
+                        hash_block(b, orders, &mut h);
+                    }
+                    items.push(Item::ImageRow { parent: path.clone(), range, gap });
+                    keys.push(h.finish());
+                    k = end;
+                    continue;
+                }
                 path.push(ix);
                 let mut h = FxHasher::default();
                 seed.hash(&mut h);
@@ -1257,6 +1344,7 @@ impl Editor {
                     rows(&list[ix].children, orders, path, 8., seed, items, keys);
                 }
                 path.pop();
+                k += 1;
             }
         }
         rows(&self.core.doc.blocks, orders, &mut vec![], 0., seed, &mut items, &mut keys);
@@ -1308,21 +1396,30 @@ impl Editor {
 
     fn render_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
-        if let Item::Block { path, .. } = &item {
-            let mut list = self.core.doc.blocks.as_slice();
-            let mut b = None;
-            for &i in path {
-                b = list.get(i);
-                list = b.map_or(&[][..], |b| b.children.as_slice());
+        match &item {
+            Item::Block { path, .. } => {
+                let mut list = self.core.doc.blocks.as_slice();
+                let mut b = None;
+                for &i in path {
+                    b = list.get(i);
+                    list = b.map_or(&[][..], |b| b.children.as_slice());
+                }
+                if let Some(&top) = path.first() {
+                    let r = self.rendered_top.get().map_or((top, top), |(a, z)| (a.min(top), z.max(top)));
+                    self.rendered_top.set(Some(r));
+                }
+                let found = b.map(super::caption::captions_in).unwrap_or_default();
+                if !found.is_empty() {
+                    self.ensure_captions(found, window, cx);
+                }
             }
-            if let Some(&top) = path.first() {
-                let r = self.rendered_top.get().map_or((top, top), |(a, z)| (a.min(top), z.max(top)));
+            Item::ImageRow { parent, range, .. } => {
+                let top = parent.first().copied().unwrap_or(range.start);
+                let last = parent.first().copied().unwrap_or(range.end.saturating_sub(1));
+                let r = self.rendered_top.get().map_or((top, last), |(a, z)| (a.min(top), z.max(last)));
                 self.rendered_top.set(Some(r));
             }
-            let found = b.map(super::caption::captions_in).unwrap_or_default();
-            if !found.is_empty() {
-                self.ensure_captions(found, window, cx);
-            }
+            _ => {}
         }
         let mut r = R {
             ed: self,
@@ -1394,7 +1491,11 @@ impl Editor {
                 // 版本历史 显示改动: this block is new or was rewritten here.
                 if let Some(fill) = self.mark_fill(b.id) { bgs.push((depth, fill)) }
                 r.flat = flattens(b).then_some(b.id);
-                let ends = |d: usize| !matches!(self.items.get(ix + 1), Some(Item::Block { path: next, .. }) if next.starts_with(&path[..=d]));
+                let ends = |d: usize| match self.items.get(ix + 1) {
+                    Some(Item::Block { path: next, .. }) => !next.starts_with(&path[..=d]),
+                    Some(Item::ImageRow { parent, .. }) => !parent.starts_with(&path[..=d]),
+                    _ => true,
+                };
                 let last = sel_depth.is_some_and(ends);
                 let shift = self.drawn_shift(Flow::Rows, ix, glide.unwrap_or(b.id));
                 let row = div()
@@ -1429,6 +1530,23 @@ impl Editor {
                     window.request_animation_frame();
                 }
                 Shift::wrap(row, shift)
+            }
+            Item::ImageRow { parent, range, gap } => {
+                let mut list = self.core.doc.blocks.as_slice();
+                for &i in &parent {
+                    let Some(b) = list.get(i) else { return div().into_any_element() };
+                    list = &b.children;
+                }
+                let Some(slice) = list.get(range.clone()) else { return div().into_any_element() };
+                let depth = parent.len();
+                let width = self.layout.content - 25. * depth as f32;
+                let env = Env { depth, root: depth == 0, width, ..TOP };
+                div()
+                    .relative()
+                    .pt(px(gap))
+                    .pl(px(25. * depth as f32))
+                    .child(r.image_row(slice, env, cx))
+                    .into_any_element()
             }
             Item::Below => div()
                 .id("below")
