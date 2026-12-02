@@ -3,7 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || { echo 'Build on Linux x86_64.' >&2; exit 1; }
-cargo build --profile dist --locked
+case "$#:${1:-}" in
+  0:) cargo build --profile dist --locked ;;
+  1:--no-build) ;; # Reuse the dist binaries just built by package-linux.sh.
+  *) echo 'Usage: scripts/package-appimage.sh [--no-build]' >&2; exit 2 ;;
+esac
 version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
 out="$PWD/dist/linux"
 mkdir -p "$out"
