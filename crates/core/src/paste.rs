@@ -1654,7 +1654,7 @@ fn commonmark_inline(s: &str) -> Option<RichText> {
 }
 
 fn legacy_md_inline(s: &str) -> RichText {
-    let code = commonmark_code_spans(s);
+    let spans = commonmark_standard_spans(s);
     let mut out = RichText::default();
     let mut plain = String::new();
     let flush = |plain: &mut String, out: &mut RichText| {
@@ -1691,7 +1691,7 @@ fn legacy_md_inline(s: &str) -> RichText {
         if c == '`' {
             let n = rest.bytes().take_while(|&b| b == b'`').count();
             let delim = &rest[..n];
-            if let Some(&end) = code.get(&i) {
+            if let Some(&(end, 0)) = spans.get(&i) {
                 let inner = &s[i + n..end - n];
                 let inner = if inner.len() > 2 && inner.starts_with(' ') && inner.ends_with(' ') { &inner[1..inner.len() - 1] } else { inner };
                 if !inner.is_empty() {
@@ -1822,39 +1822,36 @@ fn legacy_md_inline(s: &str) -> RichText {
             i += run.len();
             continue;
         }
-        // Emphasis.
         if matches!(c, '*' | '_' | '~') {
             let n = rest.bytes().take_while(|&b| b == c as u8).count();
-            let run = &rest[..n];
-            let rule: Option<fn(&mut Marks)> = match (c, n) {
-                ('*' | '_', 3) => Some(|m| {
-                    m.bold = true;
-                    m.italic = true
-                }),
-                ('*' | '_', 2) => Some(|m| m.bold = true),
-                ('*' | '_', 1) => Some(|m| m.italic = true),
-                ('~', 2) => Some(|m| m.strike = true),
-                ('~', 1) => Some(|m| m.underline = true),
-                _ => None,
+            let underline = c == '~' && n == 1;
+            let span = if underline {
+                find_underline_close(&rest[1..]).map(|end| (i + end + 2, 1))
+            } else {
+                spans.get(&i).copied().filter(|&(_, width)| width != 0)
             };
-            let bounded = c == '_' || (c == '~' && n == 1);
-            if let Some(set) = rule
+            let bounded = c == '_' || underline;
+            if let Some((end, width)) = span
                 && (!bounded || is_boundary(prev))
-                && let Some(end) = find_run(&rest[n..], run, c as u8)
+                && (!bounded || is_boundary(s[end..].chars().next()))
             {
-                let inner = &rest[n..n + end];
-                let after = rest[n + end + n..].chars().next();
-                if !inner.starts_with(char::is_whitespace) && !inner.ends_with(char::is_whitespace) && (!bounded || is_boundary(after)) {
+                let inner = &s[i + width..end - width];
+                if !inner.starts_with(char::is_whitespace) && !inner.ends_with(char::is_whitespace) {
                     flush(&mut plain, &mut out);
                     let mut t = md_inline(inner);
                     let len = t.len();
-                    t.update_marks(0..len, set);
+                    t.update_marks(0..len, |m| {
+                        m.underline |= underline;
+                        m.strike |= c == '~' && !underline;
+                        m.bold |= c != '~' && width > 1;
+                        m.italic |= c != '~' && width != 2;
+                    });
                     out.append(&t);
-                    i += n + end + n;
+                    i = end;
                     continue;
                 }
             }
-            plain.push_str(run);
+            plain.push_str(&rest[..n]);
             i += n;
             continue;
         }
@@ -1869,17 +1866,28 @@ fn inline_link_allowed(url: &str) -> bool {
     link_ok(url) || relative_link(url) || url.starts_with("www.")
 }
 
-fn commonmark_code_spans(s: &str) -> rustc_hash::FxHashMap<usize, usize> {
-    use pulldown_cmark::{Event, Parser};
-    if !s.contains('`') { return Default::default(); }
+/// Standard inline ranges from the library. Width zero denotes a code span.
+fn commonmark_standard_spans(s: &str) -> rustc_hash::FxHashMap<usize, (usize, usize)> {
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+    if !s.contains(['`', '*', '_', '~']) { return Default::default(); }
     let source = format!("x {s}");
-    Parser::new(&source).into_offset_iter().filter_map(|(event, span)| {
-        if matches!(event, Event::Code(_)) && span.start >= 2 {
-            let start = span.start - 2;
-            let end = span.end - 2;
-            let width = s[start..end].bytes().take_while(|&b| b == b'`').count();
-            (width != 0 && end - start > width * 2).then_some((start, end))
-        } else { None }
+    Parser::new_ext(&source, Options::ENABLE_STRIKETHROUGH).into_offset_iter().filter_map(|(event, span)| {
+        if !matches!(event, Event::Code(_) | Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough)) { return None; }
+        let start = span.start.checked_sub(2)?;
+        let end = span.end - 2;
+        let raw = &s[start..end];
+        let marker = *raw.as_bytes().first()?;
+        let leading = raw.bytes().take_while(|&b| b == marker).count();
+        let trailing = raw.bytes().rev().take_while(|&b| b == marker).count();
+        let width = match event {
+            Event::Code(_) if marker == b'`' && leading == trailing && raw.len() > 2 * leading => 0,
+            Event::Start(Tag::Emphasis | Tag::Strong) if matches!(marker, b'*' | b'_') && leading == 3 && trailing == 3 && raw.len() > 6 => 3,
+            Event::Start(Tag::Emphasis) if matches!(marker, b'*' | b'_') && trailing >= 1 => 1,
+            Event::Start(Tag::Strong) if matches!(marker, b'*' | b'_') && leading >= 2 && trailing >= 2 => 2,
+            Event::Start(Tag::Strikethrough) if marker == b'~' && leading == 2 && trailing == 2 => 2,
+            _ => return None,
+        };
+        Some((start, (end, width)))
     }).collect()
 }
 
@@ -1900,7 +1908,7 @@ pub fn footnote_def(s: &str) -> Option<&str> {
 /// Offset of the `</u>` closing an opened `<u>`: nested pairs count, escapes
 /// and code spans are skipped (a tag inside code is text).
 fn find_u_close(s: &str) -> Option<usize> {
-    let code = commonmark_code_spans(s);
+    let spans = commonmark_standard_spans(s);
     let mut depth = 0;
     let mut i = 0;
     while i < s.len() {
@@ -1908,7 +1916,7 @@ fn find_u_close(s: &str) -> Option<usize> {
         if rest.starts_with('\\') && rest[1..].starts_with(|c: char| c.is_ascii_punctuation()) { i += 2; continue; }
         if rest.starts_with('`') {
             let n = rest.bytes().take_while(|&b| b == b'`').count();
-            i = code.get(&i).copied().unwrap_or(i + n);
+            i = spans.get(&i).map_or(i + n, |&(end, _)| end);
             continue;
         }
         if rest.starts_with("<u>") { depth += 1; i += 3; continue; }
@@ -1923,7 +1931,7 @@ fn find_u_close(s: &str) -> Option<usize> {
     None
 }
 
-/// `find_run` for a run of `＊` (not part of a longer one), non-empty match only.
+/// Find a closing run of full-width stars outside longer runs.
 fn find_wide_run(s: &str, delim: &str) -> Option<usize> {
     let mut from = 0;
     while let Some(k) = s[from..].find(delim) {
@@ -1934,25 +1942,12 @@ fn find_wide_run(s: &str, delim: &str) -> Option<usize> {
     None
 }
 
-/// Offset in `s` of a delimiter run exactly equal to `delim` (not part of a
-/// longer run of `ch`), skipping a non-empty match only.
-fn find_run(s: &str, delim: &str, ch: u8) -> Option<usize> {
-    let b = s.as_bytes();
-    let mut from = 0;
-    while let Some(k) = s[from..].find(delim) {
-        let at = from + k;
-        let before_ok = at == 0 || b[at - 1] != ch;
-        let after_ok = b.get(at + delim.len()) != Some(&ch);
-        if at > 0 && before_ok && after_ok {
-            return Some(at);
-        }
-        from = at + delim.len().max(1);
-        // Skip the rest of a longer run.
-        while b.get(from) == Some(&ch) {
-            from += 1;
-        }
-    }
-    None
+/// Find a closing single tilde for Quiet's underline syntax.
+fn find_underline_close(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    s.match_indices('~').map(|(i, _)| i).find(|&i| {
+        i > 0 && bytes[i - 1] != b'~' && bytes.get(i + 1) != Some(&b'~')
+    })
 }
 
 /// `[label](url "title")` at the start of `s`: (label, url, bytes used).
@@ -2194,6 +2189,16 @@ mod tests {
         assert!(t.spans().any(|(r, m)| m.underline && m.bold && &t.text[r] == "one"));
         assert!(t.spans().any(|(r, m)| !m.underline && m.bold && &t.text[r] == " two"));
         assert!(t.spans().any(|(r, m)| m.code && !m.underline && &t.text[r] == "<u>code</u>"));
+    }
+
+    #[test]
+    fn full_width_markup_can_contain_standard_nested_emphasis() {
+        let t = super::md_inline("＊＊bold *italic*＊＊ and **outer ＊inner＊** and `＊literal＊`");
+        assert_eq!(t.text, "bold italic and outer inner and ＊literal＊");
+        for word in ["italic", "inner"] {
+            assert!(t.spans().any(|(r, m)| m.bold && m.italic && &t.text[r] == word));
+        }
+        assert!(t.spans().any(|(r, m)| m.code && &t.text[r] == "＊literal＊"));
     }
 
     #[test]
