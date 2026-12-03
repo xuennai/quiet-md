@@ -287,6 +287,18 @@ pub struct Settings {
     pub window_origin: Option<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_display: Option<String>,
+    /// Main window maximized state; `None` before any state was saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_maximized: Option<bool>,
+    /// Standalone local Markdown file window geometry and maximized state (this computer's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_file_window_size: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_file_window_origin: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_file_window_display: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_file_window_maximized: Option<bool>,
     /// 阅读位置: the list offset each document was left at, so switching back
     /// returns to the same place. Kept out of `index.json`: it is window
     /// state, not document metadata.
@@ -698,6 +710,16 @@ struct Local {
     window_origin: Option<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     window_display: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window_maximized: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_file_window_size: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_file_window_origin: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_file_window_display: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_file_window_maximized: Option<bool>,
 }
 
 /// The default library's folder, in the user's Documents (`Store::default_in`).
@@ -1133,7 +1155,10 @@ impl Store {
             let legacy = Self::legacy_dir();
             let local: Local = reread(&local_file_for(&legacy, &library_key(&legacy))).unwrap_or_default();
             let mut s: Settings = reread(&d.join("settings.json")).unwrap_or_default();
-            (s.window_size, s.window_origin, s.window_display, s.quick_note_size) = (local.window_size, local.window_origin, local.window_display, local.quick_note_size.or(s.quick_note_size));
+            (s.window_size, s.window_origin, s.window_display, s.window_maximized, s.quick_note_size) =
+                (local.window_size, local.window_origin, local.window_display, local.window_maximized, local.quick_note_size.or(s.quick_note_size));
+            (s.local_file_window_size, s.local_file_window_origin, s.local_file_window_display, s.local_file_window_maximized) =
+                (local.local_file_window_size, local.local_file_window_origin, local.local_file_window_display, local.local_file_window_maximized);
             if let Ok(b) = serde_json::to_vec_pretty(&s) { let _ = write_atomic(&d.join("settings.json"), &b); }
         }
         d
@@ -4213,7 +4238,12 @@ impl Store {
         s.window_origin = local.window_origin;
         s.window_display = local.window_display;
         s.window_size = local.window_size;
+        s.window_maximized = local.window_maximized;
         s.quick_note_size = local.quick_note_size;
+        s.local_file_window_size = local.local_file_window_size;
+        s.local_file_window_origin = local.local_file_window_origin;
+        s.local_file_window_display = local.local_file_window_display;
+        s.local_file_window_maximized = local.local_file_window_maximized;
         if self.v5 {
             // The top-level folder's own (D5): in the devices' files, the latest of each.
             let m = self.merged.borrow();
@@ -4229,7 +4259,10 @@ impl Store {
         let mut local = self.read_local();
         local.window_origin = s.window_origin;
         local.window_display.clone_from(&s.window_display);
-        (local.window_size, local.quick_note_size) = (s.window_size, s.quick_note_size);
+        (local.window_size, local.window_maximized, local.quick_note_size) = (s.window_size, s.window_maximized, s.quick_note_size);
+        local.local_file_window_origin = s.local_file_window_origin;
+        local.local_file_window_display.clone_from(&s.local_file_window_display);
+        (local.local_file_window_size, local.local_file_window_maximized) = (s.local_file_window_size, s.local_file_window_maximized);
         self.save_local(&local)?;
         if self.v5 {
             let was = self.settings();
@@ -4244,7 +4277,11 @@ impl Store {
             meta::commit_over(&self.top_dir, &self.me, &self.clock, &mut self.merged.borrow_mut(), changes, &mut vec![])?;
             return Ok(())
         }
-        let shared = Settings { window_origin: None, window_display: None, window_size: None, quick_note_size: None, ..s.clone() };
+        let shared = Settings {
+            window_origin: None, window_display: None, window_size: None, window_maximized: None, quick_note_size: None,
+            local_file_window_origin: None, local_file_window_display: None, local_file_window_size: None, local_file_window_maximized: None,
+            ..s.clone()
+        };
         crate::vfs::create_dir_all(self.internal())?;
         write_atomic(&self.internal().join("settings.json"), &serde_json::to_vec_pretty(&shared)?)
     }

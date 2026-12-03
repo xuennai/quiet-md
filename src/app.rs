@@ -277,13 +277,15 @@ pub fn quit(cx: &mut App) {
         .windows()
         .into_iter()
         .filter_map(|w| w.downcast::<Workspace>())
-        .map(|w| w.update(cx, |ws, _, cx| {
+        .map(|w| w.update(cx, |ws, window, cx| {
+            ws.remember_window_bounds(window, cx);
             ws.remember_scroll(cx);
             ws.flush_view_state();
             ws.save_before(cx, |_, _, cx| cx.defer(quit))
         }).unwrap_or(false))
         .fold(true, |ready, saved| ready & saved);
     if ready {
+        crate::quick_note::persist(cx);
         cx.quit();
     }
 }
@@ -438,6 +440,10 @@ pub struct Workspace {
     /// A main window opened unseen to take Markdown files from outside the library (#523): it closes
     /// once their own windows are up, and shows only for what belongs in it (`open_paths`).
     pub(crate) for_files: bool,
+    /// Opened with `WindowBounds::Maximized`: wait briefly for the platform's async maximize
+    /// (`ShowWindowAsync(SW_MAXIMIZE)` on Windows) before recording a transient `Windowed` frame.
+    pub(crate) start_maximized: bool,
+    awaiting_maximize_until: Option<Instant>,
     pub folder_current: Option<String>,
     /// The 新建 menu open: the folder it creates in, where it hangs, and the "+" it hangs from (its
     /// key), which shows open by that key rather than by matching where it now sits.
@@ -598,17 +604,45 @@ impl Workspace {
     }
 
     pub fn new_window(quick: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::build_window(quick, None, None, window, cx)
+        let frame = if quick { crate::quick_note::Frame::Quick } else { crate::quick_note::Frame::Main };
+        Self::build_window(quick, frame, None, None, window, cx)
     }
 
     /// A window of its own for `document` (`None`: a new quick note); its sidebar as `opener`'s.
     pub fn new_document_window(document: Option<String>, opener: Option<crate::quick_note::Opener>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::build_window(true, document, opener, window, cx)
+        let frame = if document.is_some() { crate::quick_note::Frame::Document } else { crate::quick_note::Frame::Quick };
+        Self::build_window(true, frame, document, opener, window, cx)
     }
 
-    fn build_window(quick: bool, document: Option<String>, opener: Option<crate::quick_note::Opener>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        use crate::quick_note::Frame;
-        let frame = if !quick { Frame::Main } else if document.is_some() { Frame::Document } else { Frame::Quick };
+    /// A standalone window for a local Markdown file outside the library.
+    pub fn new_local_file_window(document: String, opener: Option<crate::quick_note::Opener>, start_maximized: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut ws = Self::build_window(true, crate::quick_note::Frame::LocalFile, Some(document), opener, window, cx);
+        ws.expect_maximized(start_maximized);
+        ws
+    }
+
+    /// Mark that this window was opened maximized and arm a brief grace window against
+    /// pre-maximize transient `Windowed` bounds events while async maximize completes.
+    pub(crate) fn expect_maximized(&mut self, maximized: bool) {
+        self.start_maximized = maximized;
+        self.awaiting_maximize_until = maximized.then(|| Instant::now() + Duration::from_millis(800));
+    }
+
+    /// Remember this window's bounds and maximized state unless it is still unseen for incoming
+    /// files or waiting for its initial async maximize to land.
+    pub(crate) fn remember_window_bounds(&mut self, window: &Window, cx: &mut App) {
+        if self.for_files { return }
+        let wb = window.window_bounds();
+        let is_max = matches!(wb, WindowBounds::Maximized(_)) || (!matches!(wb, WindowBounds::Fullscreen(_)) && window.is_maximized());
+        if is_max {
+            self.awaiting_maximize_until = None;
+        } else if self.awaiting_maximize_until.is_some_and(|until| Instant::now() < until) {
+            return;
+        }
+        crate::quick_note::remember(window, self.frame, cx);
+    }
+
+    fn build_window(quick: bool, frame: crate::quick_note::Frame, document: Option<String>, opener: Option<crate::quick_note::Opener>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::settings::load();
         crate::settings::check_fonts(cx);
         // 文档字体's download list shows progress and what arrived.
@@ -642,7 +676,7 @@ impl Workspace {
             cx.subscribe(&settings_filter, |_, _, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { cx.notify(); }),
             cx.subscribe(&quick_path_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.clone(); w.set_pref(|p| p.quick_note_path = t, cx); }),
             cx.subscribe(&quick_name_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.clone(); w.set_pref(|p| p.quick_note_name = t, cx); }),
-            cx.observe_window_bounds(window, |this, window, cx| crate::quick_note::remember(window, this.frame, cx)),
+            cx.observe_window_bounds(window, |this, window, cx| this.remember_window_bounds(window, cx)),
             // What had the keys is gone (a menu closed under them): back to whoever had them before it,
             // else the nearest thing around it, else the window's own keys (`sidebar_keys`).
             cx.on_focus_lost(window, |this, window, cx| if !crate::design::focus::restore(window, cx) {
@@ -707,14 +741,16 @@ impl Workspace {
             }),
         ];
         let this = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            crate::quick_note::persist(cx);
-            this.update(cx, |w, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
+            let saved = this.update(cx, |w, cx| {
+                w.remember_window_bounds(window, cx);
                 w.cancel_shortcut_recording(cx); w.remember_scroll(cx); w.flush_view_state();
                 let saved = w.save_before(cx, |w, window, cx| { w.drop_blank_quick_note(cx); window.remove_window() });
                 if saved { w.drop_blank_quick_note(cx); }
                 saved
-            }).unwrap_or(true)
+            }).unwrap_or(true);
+            crate::quick_note::persist(cx);
+            saved
         });
         if !quick { crate::settings::watch_themes(cx); }
         // A file written into the library from outside (a model writing a
@@ -821,6 +857,8 @@ impl Workspace {
             keyboard_inset: 0.,
             sidebar_auto_hidden: false,
             for_files: false,
+            start_maximized: false,
+            awaiting_maximize_until: None,
             sidebar_drag: false,
             folder_current: None,
             create_menu: None,
@@ -1339,6 +1377,7 @@ impl Workspace {
 
     /// ⌘W: the window goes once its note is saved (an empty 快速笔记 to the 回收站 first).
     pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_window_bounds(window, cx);
         crate::quick_note::persist(cx);
         self.remember_scroll(cx);
         self.flush_view_state();
