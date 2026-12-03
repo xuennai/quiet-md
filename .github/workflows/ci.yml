@@ -139,7 +139,7 @@ jobs:
 
   windows-build:
     name: Windows x64 build
-    needs: gate
+    needs: [gate, check, linux-build]
     if: needs.gate.outputs.full == 'true'
     uses: ./.github/workflows/build.yml
     with:
