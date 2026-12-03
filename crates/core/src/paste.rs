@@ -381,6 +381,16 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                     flush(para, ctx, out);
                     list(n, &bctx, out, t == "ol");
                 }
+                "dl" => {
+                    flush(para, ctx, out);
+                    definition_list(n, &bctx, out);
+                }
+                "dt" => {
+                    flush(para, ctx, out);
+                    let mut dt_ctx = bctx.clone();
+                    dt_ctx.marks.bold = true;
+                    container(n, &dt_ctx, out);
+                }
                 "li" => {
                     flush(para, ctx, out);
                     out.push(item(n, &bctx, false, None));
@@ -535,6 +545,50 @@ fn flush(para: &mut RichText, ctx: &Ctx, out: &mut Vec<Block>) {
         out.push(b);
         at += line.len() + 1;
     }
+}
+
+/// HTML `<dl>` (also produced from Markdown definition lists): each `<dt>` is a bold term
+/// block and each following `<dd>` nests as indented children under that term.
+fn definition_list(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>) {
+    fn walk(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, term: &mut Option<usize>) {
+        for ch in n.children.borrow().iter() {
+            let Some(t) = tag(ch) else { continue };
+            let st = style(ch);
+            if SKIP.contains(&t.as_str()) || hidden(&st) { continue; }
+            let mut bctx = ctx.clone();
+            if let Some(a) = align_of(ch, &st) { bctx.align = Some(a); }
+            match t.as_str() {
+                "div" => walk(ch, &bctx, out, term),
+                "dt" => {
+                    let mut dt_ctx = bctx;
+                    dt_ctx.marks.bold = true;
+                    let before = out.len();
+                    container(ch, &dt_ctx, out);
+                    if out.len() > before {
+                        *term = (before..out.len()).rev().find(|&i| out[i].kind.nests());
+                    }
+                }
+                "dd" => {
+                    let mut kids = vec![];
+                    container(ch, &bctx, &mut kids);
+                    if let Some(ti) = *term {
+                        out[ti].children.extend(kids);
+                    } else {
+                        out.extend(kids);
+                    }
+                }
+                _ => {
+                    let before = out.len();
+                    let mut para = RichText::default();
+                    node(ch, &bctx, out, &mut para);
+                    flush(&mut para, &bctx, out);
+                    if out.len() > before { *term = None; }
+                }
+            }
+        }
+    }
+    let mut term = None;
+    walk(n, ctx, out, &mut term);
 }
 
 fn list(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, ordered: bool) {
@@ -1103,7 +1157,11 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
     let mut out: Vec<Block> = vec![];
     let needs_parser = off.file
         && lines.iter().any(|line| {
-            line.contains(['<', '[', '=']) || line.trim() == "---" || line.starts_with("    ") || line.starts_with('\t')
+            line.contains(['<', '[', '='])
+                || line.trim() == "---"
+                || line.starts_with("    ")
+                || line.starts_with('\t')
+                || line.trim_start().strip_prefix(':').is_some_and(|r| r.starts_with([' ', '\t']))
         })
         || !off.code_divider && lines.iter().any(|line| fence(line).is_some())
         || lines.iter().any(|line| line.contains('|'));
@@ -1318,7 +1376,7 @@ fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)>
     let mut fragments = vec![];
     let row_seq = std::rc::Rc::new(std::cell::Cell::new(0));
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_MATH | Options::ENABLE_WIKILINKS;
+        | Options::ENABLE_MATH | Options::ENABLE_WIKILINKS | Options::ENABLE_DEFINITION_LIST;
     let parser = Parser::new_ext(&source, options);
     let mut events = parser.into_offset_iter();
     while let Some((event, span)) = events.next() {
@@ -1401,6 +1459,61 @@ fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)>
                     let mut t = Table { col_widths, header_rows: 1, header_col: false, caption: None, rows };
                     t.repair();
                     fragments.push((start, end, vec![Block::new(BlockKind::Table(t), RichText::default())]));
+                }
+            }
+            Event::Start(Tag::DefinitionList) if off.file => {
+                let start = line_start(span.start);
+                let end = line_start(span.end.saturating_sub(1)) + 1;
+                let top = source[starts[start]..span.start].trim().is_empty();
+                let mut depth = 1usize;
+                let mut title_depth = 0usize;
+                let mut wiki_image = false;
+                let mut rendered = vec![Event::Start(Tag::DefinitionList)];
+                for (mut event, range) in events.by_ref() {
+                    match &event {
+                        Event::Start(Tag::DefinitionList) => depth += 1,
+                        Event::End(TagEnd::DefinitionList) => {
+                            depth -= 1;
+                            if depth == 0 { break; }
+                        }
+                        Event::Start(Tag::DefinitionListTitle) => title_depth += 1,
+                        Event::End(TagEnd::DefinitionListTitle) => title_depth = title_depth.saturating_sub(1),
+                        _ => {}
+                    }
+                    if wiki_image {
+                        if event == Event::End(TagEnd::Image) { wiki_image = false; }
+                        continue;
+                    }
+                    let raw = &source[range];
+                    match &mut event {
+                        Event::SoftBreak if title_depth > 0 => event = Event::HardBreak,
+                        Event::Start(Tag::Link { link_type: LinkType::WikiLink { .. }, .. }) => {
+                            if let Some(inside) = raw.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")) {
+                                event = Event::InlineHtml(format!("<a href=\"quiet-wiki:{}\">", crate::clip_html::esc(inside)).into());
+                            }
+                        }
+                        Event::InlineMath(math) | Event::DisplayMath(math) => {
+                            let currency = raw.starts_with('$') && !raw.starts_with("$$") && numeric_currency(math);
+                            event = if currency { Event::Text(raw.into()) } else {
+                                Event::InlineHtml(format!("<span data-quiet-math=\"{}\"></span>", crate::clip_html::esc(math)).into())
+                            };
+                        }
+                        Event::FootnoteReference(id) => {
+                            event = Event::InlineHtml(format!("<span data-quiet-footnote=\"{}\"></span>", crate::clip_html::esc(id)).into());
+                        }
+                        Event::Start(Tag::Image { link_type: LinkType::WikiLink { .. }, .. }) => {
+                            wiki_image = true;
+                            event = Event::Text(raw.into());
+                        }
+                        _ => {}
+                    }
+                    rendered.push(event);
+                }
+                if top {
+                    rendered.push(Event::End(TagEnd::DefinitionList));
+                    let mut fragment = String::new();
+                    html::push_html(&mut fragment, rendered.into_iter());
+                    fragments.push((start, end, read_html_with_seq(&fragment, off, row_seq.clone())));
                 }
             }
             Event::Start(tag @ (Tag::Paragraph | Tag::Heading { .. })) if off.file => {
@@ -2663,5 +2776,30 @@ mod tests {
         let x = xml("<table><tr><th>a</th><th>b</th></tr><tr><td colspan=2>c</td></tr></table>");
         assert!(x.contains("<table"), "{x}");
         assert!(x.contains("colspan=\"2\""), "{x}");
+    }
+
+    #[test]
+    fn html_and_markdown_definition_lists() {
+        // HTML <dl>/<dt>/<dd>: bold term with indented definition child
+        let html_blocks = super::read_html("<dl><dt>HTML Term</dt><dd>HTML Definition</dd></dl>", super::Off::default());
+        assert_eq!(html_blocks.len(), 1, "{html_blocks:?}");
+        assert_eq!(html_blocks[0].text.text, "HTML Term");
+        assert!(!html_blocks[0].text.runs.is_empty() && html_blocks[0].text.runs.iter().all(|r| r.marks.bold), "{:?}", html_blocks[0].text);
+        assert_eq!(html_blocks[0].children.len(), 1);
+        assert_eq!(html_blocks[0].children[0].text.text, "HTML Definition");
+        assert!(html_blocks[0].children[0].text.runs.iter().all(|r| !r.marks.bold));
+
+        // Markdown definition list extension (Term + `: Definition` with continuation line)
+        let md = "Term 1\n: Definition for term 1\n\nTerm 2\n: Definition for term 2\n  Continued on another line\n";
+        let md_blocks = super::markdown_to_blocks(md, super::Off { file: true, ..Default::default() });
+        assert_eq!(md_blocks.len(), 2, "{md_blocks:?}");
+        assert_eq!(md_blocks[0].text.text, "Term 1");
+        assert!(!md_blocks[0].text.runs.is_empty() && md_blocks[0].text.runs.iter().all(|r| r.marks.bold));
+        assert_eq!(md_blocks[0].children.len(), 1);
+        assert_eq!(md_blocks[0].children[0].text.text, "Definition for term 1");
+        assert_eq!(md_blocks[1].text.text, "Term 2");
+        assert!(!md_blocks[1].text.runs.is_empty() && md_blocks[1].text.runs.iter().all(|r| r.marks.bold));
+        assert_eq!(md_blocks[1].children.len(), 1);
+        assert_eq!(md_blocks[1].children[0].text.text, "Definition for term 2 Continued on another line");
     }
 }

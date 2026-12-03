@@ -531,7 +531,7 @@ mod tests {
             (start.quick, Some([1000., 700.]), Some(([300., 40.], Some("e".into()))), Some(true), start.local_file, start.local_file_maximized));
         // local file window keeps its own geometry & maximized state without touching main
         let local = remembered(start.clone(), Frame::LocalFile, Some(at(120., 1100.)), false, Some("m".into()));
-        assert_eq!((local.main, local.main_maximized, local.local_file, local.local_file_pos, local.local_file_maximized),
+        assert_eq!((local.main, local.main_maximized, local.local_file, local.local_file_pos.clone(), local.local_file_maximized),
             (start.main, start.main_maximized, Some([1100., 700.]), Some(([120., 40.], Some("m".into()))), Some(false)));
         // maximized without normal bounds (e.g. macOS zoom) preserves prior normal size/origin
         let zoomed = remembered(local.clone(), Frame::LocalFile, None, true, Some("m".into()));

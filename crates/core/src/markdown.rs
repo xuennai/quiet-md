@@ -1757,7 +1757,8 @@ pub fn highlight_spans(text: &str) -> Vec<MdHighlight> {
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_MATH
-        | Options::ENABLE_WIKILINKS;
+        | Options::ENABLE_WIKILINKS
+        | Options::ENABLE_DEFINITION_LIST;
     for (event, rel) in Parser::new_ext(body, opts).into_offset_iter() {
         let r = (base + rel.start)..(base + rel.end).min(text.len());
         if r.start >= r.end || !text.is_char_boundary(r.start) || !text.is_char_boundary(r.end) {
@@ -2054,7 +2055,8 @@ fn build_source_map(raw_block: &str, base_offset: usize) -> SourceMap {
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_MATH
-        | Options::ENABLE_WIKILINKS;
+        | Options::ENABLE_WIKILINKS
+        | Options::ENABLE_DEFINITION_LIST;
     let mut plain = String::with_capacity(raw_block.len());
     let mut segs: Vec<(usize, usize, usize, usize)> = vec![];
 
@@ -2099,7 +2101,9 @@ fn build_source_map(raw_block: &str, base_offset: usize) -> SourceMap {
                     | TagEnd::Heading(_)
                     | TagEnd::Item
                     | TagEnd::TableCell
-                    | TagEnd::BlockQuote(_),
+                    | TagEnd::BlockQuote(_)
+                    | TagEnd::DefinitionListTitle
+                    | TagEnd::DefinitionListDefinition,
             ) if !plain.is_empty() && !plain.ends_with('\n') => {
                 let ps = plain.len();
                 plain.push('\n');
