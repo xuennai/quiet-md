@@ -519,7 +519,7 @@ fn note_geom(ix: usize, id: &str, spec: &TextSpec, window: &mut Window) -> EqGeo
 /// Inline `<sup>` / `<sub>`: smaller (.72em) and raised or lowered relative to the line box.
 fn script_geom(ix: usize, sup: bool, text: &str, spec: &TextSpec, window: &mut Window) -> EqGeom {
     let (fs, lh) = (spec.size, spec.line_height);
-    let family = spec.font.map(SharedString::from).unwrap_or_else(|| if spec.mono { theme::MONO_FONT.into() } else if spec.doc_font { theme::body_font() } else { theme::DOC_UI_FONT.into() });
+    let family = spec.font.map(SharedString::from).unwrap_or_else(|| if spec.mono { theme::MONO_FONT.into() } else if spec.doc_font { theme::body_font().into() } else { theme::DOC_UI_FONT.into() });
     let font = Font { family, features: FontFeatures::default(), fallbacks: Some(FontFallbacks::from_fonts(vec!["PingFang SC".into()])), weight: spec.weight, style: if spec.italic { FontStyle::Italic } else { FontStyle::Normal } };
     let s: String = text.chars().take(80).collect();
     let run = TextRun { len: s.len(), font, color: spec.color, background_color: None, underline: None, strikethrough: None };
