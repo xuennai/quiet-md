@@ -2006,11 +2006,289 @@ pub fn highlight_spans(text: &str) -> Vec<MdHighlight> {
     inner
 }
 
+/// Clamp a byte index to a valid UTF-8 character boundary at or before `idx`.
+fn clamp_char_boundary(s: &str, idx: usize) -> usize {
+    let mut i = idx.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+/// Bidirectional map between rendered visible text and raw Markdown source offsets for one block.
+struct SourceMap {
+    plain: String,
+    /// `(plain_start, plain_end, src_start, src_end)` with `plain_end - plain_start == src_end - src_start`
+    /// for verbatim text runs, or `src_start == src_end` for synthetic line breaks.
+    segs: Vec<(usize, usize, usize, usize)>,
+}
+
+fn push_html_text_segments(html: &str, html_src_start: usize, plain: &mut String, segs: &mut Vec<(usize, usize, usize, usize)>) {
+    let bytes = html.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if html[i..].starts_with("<!--") {
+            i = html[i + 4..].find("-->").map_or(bytes.len(), |k| i + 4 + k + 3);
+        } else if bytes[i] == b'<' {
+            i = html[i + 1..].find('>').map_or(bytes.len(), |k| i + 1 + k + 1);
+        } else {
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'<' {
+                i += 1;
+            }
+            let chunk = &html[start..i];
+            if !chunk.is_empty() {
+                let ps = plain.len();
+                plain.push_str(chunk);
+                segs.push((ps, plain.len(), html_src_start + start, html_src_start + i));
+            }
+        }
+    }
+}
+
+fn build_source_map(raw_block: &str, base_offset: usize) -> SourceMap {
+    use pulldown_cmark::{Event, Options, Parser, TagEnd};
+
+    let opts = Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_MATH
+        | Options::ENABLE_WIKILINKS;
+    let mut plain = String::with_capacity(raw_block.len());
+    let mut segs: Vec<(usize, usize, usize, usize)> = vec![];
+
+    for (event, rel) in Parser::new_ext(raw_block, opts).into_offset_iter() {
+        if rel.start > rel.end || rel.end > raw_block.len() || !raw_block.is_char_boundary(rel.start) || !raw_block.is_char_boundary(rel.end) {
+            continue;
+        }
+        let slice = &raw_block[rel.clone()];
+        match event {
+            Event::Text(cow) => {
+                if !slice.is_empty() && slice == cow.as_ref() {
+                    let ps = plain.len();
+                    plain.push_str(slice);
+                    segs.push((ps, plain.len(), base_offset + rel.start, base_offset + rel.end));
+                } else if !cow.is_empty() {
+                    let ps = plain.len();
+                    plain.push_str(cow.as_ref());
+                    segs.push((ps, plain.len(), base_offset + rel.start, base_offset + rel.end));
+                }
+            }
+            Event::Code(cow) | Event::InlineMath(cow) | Event::DisplayMath(cow) => {
+                let s = cow.as_ref();
+                if !s.is_empty() {
+                    let inner_rel = slice.find(s).unwrap_or(0);
+                    let src_s = base_offset + rel.start + inner_rel;
+                    let src_e = (src_s + s.len()).min(base_offset + rel.end);
+                    let ps = plain.len();
+                    plain.push_str(s);
+                    segs.push((ps, plain.len(), src_s, src_e));
+                }
+            }
+            Event::Html(_) | Event::InlineHtml(_) => {
+                push_html_text_segments(slice, base_offset + rel.start, &mut plain, &mut segs);
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                let ps = plain.len();
+                plain.push('\n');
+                segs.push((ps, plain.len(), base_offset + rel.start, base_offset + rel.start));
+            }
+            Event::End(
+                TagEnd::Paragraph
+                    | TagEnd::Heading(_)
+                    | TagEnd::Item
+                    | TagEnd::TableCell
+                    | TagEnd::BlockQuote(_),
+            ) => {
+                if !plain.is_empty() && !plain.ends_with('\n') {
+                    let ps = plain.len();
+                    plain.push('\n');
+                    segs.push((ps, plain.len(), base_offset + rel.end, base_offset + rel.end));
+                }
+            }
+            _ => {}
+        }
+    }
+    while plain.ends_with('\n')
+        && segs.last().is_some_and(|&(ps, pe, ss, se)| pe == plain.len() && pe == ps + 1 && ss == se)
+    {
+        plain.pop();
+        segs.pop();
+    }
+    SourceMap { plain, segs }
+}
+
+/// Find the byte offset in `to` best matching `(from, from_off)` using local context around the caret.
+fn align_caret(from: &str, from_off: usize, to: &str) -> usize {
+    let from_off = clamp_char_boundary(from, from_off);
+    if to.is_empty() {
+        return 0;
+    }
+    if from == to {
+        return clamp_char_boundary(to, from_off);
+    }
+    let expected = if from.is_empty() {
+        0
+    } else {
+        ((from_off as f64 / from.len() as f64) * to.len() as f64).round() as usize
+    };
+    let take_before = |n_chars: usize| -> &str {
+        let mut s = from_off;
+        for _ in 0..n_chars {
+            if let Some((i, _)) = from[..s].char_indices().next_back() {
+                s = i;
+            } else {
+                break;
+            }
+        }
+        from[s..from_off].trim_start_matches('\n')
+    };
+    let take_after = |n_chars: usize| -> &str {
+        let mut e = from_off;
+        for _ in 0..n_chars {
+            if let Some(ch) = from[e..].chars().next() {
+                e += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        from[from_off..e].trim_end_matches('\n')
+    };
+    let nearest = |needle: &str, shift: usize| -> Option<usize> {
+        if needle.is_empty() {
+            return None;
+        }
+        to.match_indices(needle)
+            .map(|(pos, _)| pos + shift)
+            .min_by_key(|&pos| pos.abs_diff(expected))
+    };
+    for n in [16, 8, 4, 2] {
+        let b = take_before(n);
+        let a = take_after(n);
+        if !b.is_empty() && !a.is_empty() {
+            let both = format!("{b}{a}");
+            if let Some(pos) = nearest(&both, b.len()) {
+                return clamp_char_boundary(to, pos);
+            }
+        }
+        if let Some(pos) = nearest(b, b.len()) {
+            return clamp_char_boundary(to, pos);
+        }
+        if let Some(pos) = nearest(a, 0) {
+            return clamp_char_boundary(to, pos);
+        }
+    }
+    clamp_char_boundary(to, expected)
+}
+
+/// Map a rendered block's plain-text caret offset to the exact byte offset in raw Markdown `raw`.
+pub fn plain_to_source(raw: &str, block_range: std::ops::Range<usize>, block_plain: &str, plain_caret: usize) -> usize {
+    if block_range.start >= block_range.end || block_range.end > raw.len() {
+        return clamp_char_boundary(raw, block_range.start);
+    }
+    let map = build_source_map(&raw[block_range.clone()], block_range.start);
+    if map.segs.is_empty() {
+        return clamp_char_boundary(raw, block_range.start);
+    }
+    let mapped = align_caret(block_plain, plain_caret, &map.plain);
+    for &(ps, pe, ss, se) in &map.segs {
+        if (ps..=pe).contains(&mapped) {
+            let delta = mapped - ps;
+            let src_len = se.saturating_sub(ss);
+            let plain_len = pe.saturating_sub(ps);
+            let src_off = if plain_len == src_len {
+                ss + delta
+            } else if plain_len == 0 {
+                ss
+            } else {
+                ss + ((delta as f64 / plain_len as f64) * src_len as f64).round() as usize
+            };
+            return clamp_char_boundary(raw, src_off);
+        }
+    }
+    let last = map.segs.last().map_or(block_range.start, |&(_, _, _, se)| se);
+    clamp_char_boundary(raw, last)
+}
+
+/// Map a raw Markdown cursor byte offset `src_offset` inside `block_range` to the exact byte offset
+/// inside the rendered block's concatenated plain text `block_plain`.
+pub fn source_to_plain(raw: &str, block_range: std::ops::Range<usize>, src_offset: usize, block_plain: &str) -> usize {
+    if block_range.start >= block_range.end || block_range.end > raw.len() || block_plain.is_empty() {
+        return 0;
+    }
+    let map = build_source_map(&raw[block_range.clone()], block_range.start);
+    if map.segs.is_empty() {
+        return 0;
+    }
+    let src_offset = src_offset.clamp(block_range.start, block_range.end);
+    let mut mapped_plain = 0usize;
+    for &(ps, pe, ss, se) in &map.segs {
+        if src_offset < ss {
+            break;
+        }
+        if src_offset <= se {
+            let delta = src_offset - ss;
+            let src_len = se.saturating_sub(ss);
+            let plain_len = pe.saturating_sub(ps);
+            mapped_plain = if plain_len == src_len {
+                ps + delta
+            } else if src_len == 0 {
+                ps
+            } else {
+                ps + ((delta as f64 / src_len as f64) * plain_len as f64).round() as usize
+            };
+            break;
+        }
+        mapped_plain = pe;
+    }
+    align_caret(&map.plain, mapped_plain, block_plain)
+}
+
 #[cfg(test)]
 mod tests {
     /// What a page holds, as typed: an empty paragraph, a row of them, one of
     /// only spaces, spaces at the start, in the middle and at the end, a line
     /// break (and a blank line) inside a paragraph.
+    #[test]
+    fn caret_mapping_is_character_exact_across_markdown_html_and_code() {
+        let md = "Click [open an **issue**](https://github.com/foo) for `details`.\n";
+        let plain = "Click open an issue for details.";
+        // Caret right after "iss" in "issue" (byte 17 in plain)
+        let plain_caret = plain.find("ue").unwrap();
+        let src_off = plain_to_source(md, 0..md.len(), plain, plain_caret);
+        assert!(md[src_off..].starts_with("ue**"), "got {:?}", &md[src_off..]);
+        assert_eq!(source_to_plain(md, 0..md.len(), src_off, plain), plain_caret);
+
+        // Caret inside link URL snaps cleanly to end of link text ("issue|")
+        let url_off = md.find("github.com").unwrap();
+        assert_eq!(source_to_plain(md, 0..md.len(), url_off, plain), plain.find(" for").unwrap());
+
+        // Embedded HTML block with CJK text
+        let html = "<p align=\"center\"><b>快速，安静的笔记</b></p>\n";
+        let html_plain = "快速，安静的笔记";
+        let cjk_off = html_plain.find("安静").unwrap();
+        let html_src = plain_to_source(html, 0..html.len(), html_plain, cjk_off);
+        assert!(html[html_src..].starts_with("安静"), "got {:?}", &html[html_src..]);
+        assert_eq!(source_to_plain(html, 0..html.len(), html_src, html_plain), cjk_off);
+
+        // Fenced code block line 2 column 4
+        let code = "```rust\nfn main() {\n    let x = 42;\n}\n```\n";
+        let code_plain = "fn main() {\n    let x = 42;\n}";
+        let let_off = code_plain.find("let x").unwrap();
+        let code_src = plain_to_source(code, 0..code.len(), code_plain, let_off);
+        assert!(code[code_src..].starts_with("let x"), "got {:?}", &code[code_src..]);
+        assert_eq!(source_to_plain(code, 0..code.len(), code_src, code_plain), let_off);
+
+        // Markdown table cell character precision
+        let tbl = "| Key | Value |\n| --- | --- |\n| alpha | **beta** gamma |\n";
+        let tbl_plain = "Key\nValue\nalpha\nbeta gamma";
+        let beta_off = tbl_plain.find("ta gamma").unwrap();
+        let tbl_src = plain_to_source(tbl, 0..tbl.len(), tbl_plain, beta_off);
+        assert!(tbl[tbl_src..].starts_with("ta** gamma"), "got {:?}", &tbl[tbl_src..]);
+        assert_eq!(source_to_plain(tbl, 0..tbl.len(), tbl_src, tbl_plain), beta_off);
+    }
+
     #[test]
     fn both_readmes_render_html_and_keep_original_fragments_after_an_edit() {
         for source in [include_str!("../../../README.md"), include_str!("../../../README.zh-CN.md")] {

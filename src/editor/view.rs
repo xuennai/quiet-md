@@ -3129,35 +3129,43 @@ impl Editor {
         self.show_zoom_badge((next * 100.).round() as u32, cx);
     }
 
-    /// Top-level block index and optional caret snippet for Preview → Source position sync:
-    /// prefers the caret's block when it is visible in the viewport, otherwise the top scrolled row.
-    pub fn anchor_block_index(&self) -> (Option<usize>, String) {
+    /// Caret's current vertical distance from the viewport top, if visible.
+    pub fn caret_viewport_y(&self) -> Option<f32> {
+        let view = self.list.viewport_bounds();
+        let h = self.core.sel.head;
+        let y = self.cache.borrow().get(&h.block).map(|l| l.position_for(h.offset).y)?;
+        (view.top()..=view.bottom()).contains(&y).then(|| f32::from(y - view.top()))
+    }
+
+    /// Top-level block index, its concatenated plain text, exact caret byte offset within that
+    /// plain text, and viewport Y position for character-accurate Preview → Source sync.
+    pub fn preview_sync_anchor(&self) -> (Option<usize>, String, usize, f32) {
         let view = self.list.viewport_bounds();
         let head = self.core.sel.head;
+        let caret_y = self.caret_viewport_y();
         let visible_caret = head.block != TITLE
-            && self
-                .block_bounds
-                .borrow()
-                .get(&head.block)
-                .is_some_and(|b| b.bottom() > view.top() && b.top() < view.bottom());
+            && (caret_y.is_some()
+                || self
+                    .block_bounds
+                    .borrow()
+                    .get(&head.block)
+                    .is_some_and(|b| b.bottom() > view.top() && b.top() < view.bottom()));
         if visible_caret {
             let top_ix = core::find_path(&self.core.doc.blocks, head.block).and_then(|p| match p.first() {
                 Some(core::Seg::Child(i)) => Some(*i),
                 _ => None,
             });
-            let snippet = self
-                .core
-                .text_of(head.block)
-                .map(|rt| {
-                    let s = rt.text.trim();
-                    let mut end = s.len().min(32);
-                    while end > 0 && !s.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    s[..end].to_string()
-                })
-                .unwrap_or_default();
-            return (top_ix, snippet);
+            if let Some(bi) = top_ix
+                && let Some(top_block) = self.core.doc.blocks.get(bi)
+            {
+                let (plain, sub_ranges) = collect_block_plain(top_block);
+                let plain_caret = sub_ranges
+                    .iter()
+                    .find(|(id, _)| *id == head.block)
+                    .map_or(0, |(_, r)| r.start + head.offset.min(r.end - r.start));
+                let y = caret_y.unwrap_or(120.).clamp(48., 520.);
+                return (Some(bi), plain, plain_caret, y);
+            }
         }
         let ix = self.list.logical_scroll_top().item_ix;
         let top_ix = match self.items.get(ix) {
@@ -3166,7 +3174,47 @@ impl Editor {
             Some(super::render::Item::Below) => self.core.doc.blocks.len().checked_sub(1),
             _ => None,
         };
-        (top_ix, String::new())
+        let plain = top_ix.and_then(|bi| self.core.doc.blocks.get(bi)).map(|b| collect_block_plain(b).0).unwrap_or_default();
+        (top_ix, plain, 0, 80.)
+    }
+
+    /// Concatenated visible plain text of top-level block `top_ix` (for Source → Preview mapping).
+    pub fn top_block_plain(&self, top_ix: usize) -> String {
+        self.core.doc.blocks.get(top_ix).map(|b| collect_block_plain(b).0).unwrap_or_default()
+    }
+
+    /// Place the caret at exact `plain_offset` inside top-level block `top_ix` (descending into
+    /// nested children or table cells) and reveal it at `viewport_y` px below the viewport top.
+    pub fn set_caret_in_top_block(&mut self, top_ix: usize, plain_offset: usize, viewport_y: f32, cx: &mut Context<Self>) {
+        let Some(top_block) = self.core.doc.blocks.get(top_ix) else { return };
+        let top_id = top_block.id;
+        let (_, sub_ranges) = collect_block_plain(top_block);
+        let picked = sub_ranges
+            .iter()
+            .find(|(_, r)| (r.start..=r.end).contains(&plain_offset))
+            .or_else(|| sub_ranges.iter().rfind(|(_, r)| r.start <= plain_offset))
+            .or_else(|| sub_ranges.first());
+        if let Some((sub_id, r)) = picked {
+            let sub_id = *sub_id;
+            let mut local = plain_offset.saturating_sub(r.start).min(r.end - r.start);
+            if let Some(rt) = self.core.text_of(sub_id) {
+                local = local.min(rt.len());
+                while local > 0 && !rt.text.is_char_boundary(local) {
+                    local -= 1;
+                }
+            }
+            self.core.block_sel = None;
+            self.core.cell_sel = None;
+            self.core.sel = Selection::caret(Pos::new(sub_id, local));
+            self.core.reveal_caret();
+            if self.core.set_code_folded(sub_id, false) {
+                self.keep_read_only_fold();
+            }
+            self.reveal_caret_at(viewport_y.clamp(24., 520.));
+            cx.notify();
+        } else {
+            self.scroll_to_block(top_id, cx);
+        }
     }
 
     pub fn scroll_to_block(&mut self, id: BlockId, cx: &mut Context<Self>) {
@@ -3407,6 +3455,36 @@ fn guard<A: Action, F: Fn(&mut Editor, &A, &mut Window, &mut Context<Editor>) + 
             cx.propagate()
         }
     })
+}
+
+/// Collect a top-level block's visible text (including nested children and table cells)
+/// concatenated with `'\n'`, together with each text-bearing block's `(BlockId, byte_range)`.
+fn collect_block_plain(b: &Block) -> (String, Vec<(BlockId, Range<usize>)>) {
+    fn walk(b: &Block, plain: &mut String, out: &mut Vec<(BlockId, Range<usize>)>) {
+        if b.kind.has_text() {
+            if !plain.is_empty() {
+                plain.push('\n');
+            }
+            let start = plain.len();
+            plain.push_str(&b.text.text);
+            out.push((b.id, start..plain.len()));
+        }
+        for c in &b.children {
+            walk(c, plain, out);
+        }
+        if let BlockKind::Table(t) = &b.kind {
+            for row in &t.rows {
+                for cell in row {
+                    for cb in &cell.blocks {
+                        walk(cb, plain, out);
+                    }
+                }
+            }
+        }
+    }
+    let (mut plain, mut out) = (String::new(), vec![]);
+    walk(b, &mut plain, &mut out);
+    (plain, out)
 }
 
 impl Editor { pub(crate) fn refresh_theme(&mut self) { self.items_key = None; self.menu = None; } }

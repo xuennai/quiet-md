@@ -67,9 +67,9 @@ fn line_byte_offset(text: &str, target_line: usize) -> usize {
     text.len()
 }
 
-/// Map a top-level block index (and optional caret text snippet) in the rendered document
-/// to the corresponding byte offset in raw Markdown `text`.
-fn source_offset_for_block(text: &str, block_ix: Option<usize>, snippet: &str) -> usize {
+/// Map a top-level block index and character caret inside its plain text to the exact byte
+/// offset in raw Markdown `text`.
+fn source_offset_for_block(text: &str, block_ix: Option<usize>, block_plain: &str, plain_caret: usize) -> usize {
     let Some(bi) = block_ix else { return 0 };
     let (front, body) = fdl_core::markdown::front_matter(text);
     let fm_lines = front.bytes().filter(|&b| b == b'\n').count();
@@ -77,17 +77,14 @@ fn source_offset_for_block(text: &str, block_ix: Option<usize>, snippet: &str) -
     let Some(&(start_line, end_line)) = spans.get(bi).or_else(|| spans.last()) else { return 0 };
     let start = line_byte_offset(text, fm_lines + start_line);
     let end = line_byte_offset(text, fm_lines + end_line);
-    if !snippet.is_empty()
-        && start < end
-        && let Some(rel) = text[start..end].find(snippet)
-    {
-        return start + rel;
+    if plain_caret == 0 && block_plain.is_empty() {
+        return start;
     }
-    start
+    fdl_core::markdown::plain_to_source(text, start..end, block_plain, plain_caret)
 }
 
-/// Map a byte offset in raw Markdown `text` back to its top-level block index in the rendered document.
-fn block_index_for_source_offset(text: &str, offset: usize) -> Option<usize> {
+/// Map a byte offset in raw Markdown `text` back to its `(top_level_block_index, block_byte_range)`.
+fn block_span_for_source_offset(text: &str, offset: usize) -> Option<(usize, std::ops::Range<usize>)> {
     let cur_line = text[..offset.min(text.len())].bytes().filter(|&b| b == b'\n').count();
     let (front, body) = fdl_core::markdown::front_matter(text);
     let fm_lines = front.bytes().filter(|&b| b == b'\n').count();
@@ -96,10 +93,12 @@ fn block_index_for_source_offset(text: &str, offset: usize) -> Option<usize> {
     }
     let body_line = cur_line - fm_lines;
     let (_, spans) = fdl_core::paste::markdown_to_blocks_with_lines(body, fdl_core::paste::Off { file: true, alt: true, ..Default::default() });
-    spans
+    let bi = spans
         .iter()
         .position(|&(s, e)| body_line >= s && body_line < e.max(s + 1))
-        .or_else(|| spans.iter().rposition(|&(s, _)| s <= body_line))
+        .or_else(|| spans.iter().rposition(|&(s, _)| s <= body_line))?;
+    let (s, e) = spans[bi];
+    Some((bi, line_byte_offset(text, fm_lines + s)..line_byte_offset(text, fm_lines + e)))
 }
 
 impl Workspace {
@@ -133,7 +132,7 @@ impl Workspace {
 
         let is_md = ed.read(cx).markdown;
         let page_width = ed.read(cx).page_width;
-        let (anchor_ix, anchor_snippet) = ed.read(cx).anchor_block_index();
+        let (anchor_ix, anchor_plain, anchor_caret, anchor_y) = ed.read(cx).preview_sync_anchor();
         let path = self.store.file_path(&id);
         let text = if is_md
             && let Some(p) = &path
@@ -154,13 +153,13 @@ impl Workspace {
         let block_id = block.id;
         let src_doc = Document { blocks: vec![block], ..Default::default() };
 
-        let initial_offset = source_offset_for_block(&text, anchor_ix, &anchor_snippet);
+        let initial_offset = source_offset_for_block(&text, anchor_ix, &anchor_plain, anchor_caret);
         let source_ed = cx.new(|cx| {
             let mut e = Editor::new(src_doc, 0, page_width, window, cx);
             e.source_mode = true;
             e.core.sel = Selection::caret(Pos::new(block_id, initial_offset));
             if initial_offset > 0 {
-                e.reveal_caret_at(120.);
+                e.reveal_caret_at((anchor_y - BANNER_H).max(24.));
             }
             if !editable {
                 e.set_read_only(true, cx);
@@ -216,22 +215,22 @@ impl Workspace {
 
     /// Leave Markdown 源码视图; when `apply` is true, edits are saved back first.
     pub(crate) fn close_source_view(&mut self, apply: bool, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        let Some((src_text, src_off)) = self.source_view.as_ref().map(|sv| {
+        let Some((src_text, src_off, src_y)) = self.source_view.as_ref().map(|sv| {
             let e = sv.editor.read(cx);
-            (extract_source(&e.core.doc), e.core.sel.head.offset)
+            (extract_source(&e.core.doc), e.core.sel.head.offset, e.caret_viewport_y().unwrap_or(120.))
         }) else {
             return;
         };
         if apply && !self.save_source_view(cx) {
             return;
         }
-        let target_block = block_index_for_source_offset(&src_text, src_off);
+        let target = block_span_for_source_offset(&src_text, src_off);
         self.source_view = None;
         if let Some(ed) = &self.editor {
-            if let Some(bi) = target_block
-                && let Some(block_id) = ed.read(cx).core.doc.blocks.get(bi).map(|b| b.id)
-            {
-                ed.update(cx, |e, cx| e.scroll_to_block(block_id, cx));
+            if let Some((bi, range)) = target {
+                let block_plain = ed.read(cx).top_block_plain(bi);
+                let plain_off = fdl_core::markdown::source_to_plain(&src_text, range, src_off, &block_plain);
+                ed.update(cx, |e, cx| e.set_caret_in_top_block(bi, plain_off, src_y + BANNER_H, cx));
             }
             if let Some(window) = window {
                 let focus = ed.read(cx).focus.clone();
@@ -334,7 +333,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{block_index_for_source_offset, extract_source, normalize_source, source_offset_for_block};
+    use super::{block_span_for_source_offset, extract_source, normalize_source, source_offset_for_block};
     use crate::model::{Block, BlockKind, Document, RichText};
 
     #[test]
@@ -355,11 +354,15 @@ mod tests {
     }
 
     #[test]
-    fn source_position_round_trips_between_blocks_and_lines() {
-        let md = "---\ntitle: Demo\n---\n# Heading\n\nFirst paragraph.\n\n## Second\n\nTarget words here.\n";
-        let off = source_offset_for_block(md, Some(3), "Target words");
-        assert!(md[off..].starts_with("Target words"));
-        assert_eq!(block_index_for_source_offset(md, off), Some(3));
-        assert_eq!(block_index_for_source_offset(md, 0), None);
+    fn source_position_round_trips_character_offset_between_blocks_and_lines() {
+        let md = "---\ntitle: Demo\n---\n# Heading\n\nFirst paragraph.\n\n## Second\n\nClick [target **words**](https://example.com) here.\n";
+        let plain = "Click target words here.";
+        let caret = plain.find("ords").unwrap();
+        let off = source_offset_for_block(md, Some(3), plain, caret);
+        assert!(md[off..].starts_with("ords**"), "got {:?}", &md[off..]);
+        let (bi, range) = block_span_for_source_offset(md, off).unwrap();
+        assert_eq!(bi, 3);
+        assert_eq!(fdl_core::markdown::source_to_plain(md, range, off, plain), caret);
+        assert_eq!(block_span_for_source_offset(md, 0), None);
     }
 }
