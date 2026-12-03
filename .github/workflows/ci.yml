@@ -137,14 +137,42 @@ jobs:
       checks: true
       package: false
 
+  windows-cfg-check:
+    name: Windows cfg clippy
+    needs: gate
+    if: needs.gate.outputs.full == 'true'
+    runs-on: ubuntu-22.04
+    env:
+      # MinGW on 22.04 defaults to an older Windows API than bundled SQLite supports.
+      CFLAGS_x86_64_pc_windows_gnu: -D_WIN32_WINNT=0x0A00
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64
+          rustup target add x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: quick-x86_64-pc-windows-gnu
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+      - name: Clippy
+        run: |
+          cargo clippy --workspace --locked --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+          cargo clippy --workspace --locked --all-targets --target x86_64-pc-windows-gnu --features devtools -- -D warnings
+
   windows-build:
     name: Windows x64 build
-    needs: [gate, check, linux-build]
+    needs: [gate, check, linux-build, windows-cfg-check]
     if: needs.gate.outputs.full == 'true'
     uses: ./.github/workflows/build.yml
     with:
       platform: windows-x64
-      checks: true
+      checks: ${{ github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
       package: true
       profile: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && 'release' || 'dist' }}
 
