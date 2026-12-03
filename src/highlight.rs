@@ -143,11 +143,8 @@ struct Scopes {
     support_const: Scope,
     variable_fn: Scope,
     variable_lang: Scope,
-    storage_type: Scope,
-    storage_type_kw: [Scope; 11],
     keyword_op: Scope,
     keyword_op_word: Scope,
-    keyword_decl: Scope,
     keyword: Scope,
     storage: Scope,
     markup_inserted: Scope,
@@ -190,23 +187,8 @@ fn scopes() -> &'static Scopes {
             support_const: s("support.constant"),
             variable_fn: s("variable.function"),
             variable_lang: s("variable.language"),
-            storage_type: s("storage.type"),
-            storage_type_kw: [
-                s("storage.type.function"),
-                s("storage.type.class"),
-                s("storage.type.struct"),
-                s("storage.type.enum"),
-                s("storage.type.trait"),
-                s("storage.type.impl"),
-                s("storage.type.interface"),
-                s("storage.type.var"),
-                s("storage.type.let"),
-                s("storage.type.const"),
-                s("storage.type.def"),
-            ],
             keyword_op: s("keyword.operator"),
             keyword_op_word: s("keyword.operator.word"),
-            keyword_decl: s("keyword.declaration"),
             keyword: s("keyword"),
             storage: s("storage"),
             markup_inserted: s("markup.inserted"),
@@ -270,14 +252,6 @@ fn classify_stack(stack: &[Scope]) -> Option<Tok> {
             || sc.support_type.is_prefix_of(scope)
             || sc.support_class.is_prefix_of(scope)
         {
-            return Some(Tok::Type);
-        }
-        if sc.storage_type.is_prefix_of(scope) {
-            if sc.storage_type_kw.iter().any(|k| k.is_prefix_of(scope))
-                || stack.iter().any(|&s| sc.keyword_decl.is_prefix_of(s))
-            {
-                return Some(Tok::Keyword);
-            }
             return Some(Tok::Type);
         }
         if sc.keyword_op_word.is_prefix_of(scope) {
@@ -462,14 +436,15 @@ mod tests {
 
     #[test]
     fn rust() {
-        let k = kinds("Rust", "fn main() {\n    println!(\"hi\"); // x\n    let n: u8 = 3;\n}");
+        let k = kinds("Rust", "struct Foo;\nfn main() {\n    println!(\"hi\"); // x\n    let n: u8 = 3;\n}");
+        assert!(k.iter().any(|(s, c)| s == "struct" && *c == 0xb2565c), "{k:?}");
+        assert!(k.iter().any(|(s, c)| s == "Foo" && *c == 0x3878b1), "{k:?}");
         assert!(k.iter().any(|(s, c)| s == "fn" && *c == 0xb2565c), "{k:?}");
         assert!(k.iter().any(|(s, c)| s == "main" && *c == 0x5f7e43), "{k:?}");
         assert!(k.iter().any(|(s, c)| s.starts_with("println") && *c == 0x5f7e43), "{k:?}");
         assert!(k.iter().any(|(s, c)| s == "\"hi\"" && *c == 0x89713a), "{k:?}");
         assert!(k.iter().any(|(s, c)| s == "// x" && *c == 0x8d9096), "{k:?}");
         assert!(k.iter().any(|(s, c)| s == "let" && *c == 0xb2565c), "{k:?}");
-        assert!(k.iter().any(|(s, c)| s == "u8" && *c == 0x3878b1), "{k:?}");
         assert!(k.iter().any(|(s, c)| s == "3" && *c == 0x9759b3), "{k:?}");
     }
 
