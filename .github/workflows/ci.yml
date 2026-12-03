@@ -186,28 +186,9 @@ jobs:
       checks: true
       package: false
 
-  update-lock:
-    name: Update Cargo.lock
-    if: github.event_name == 'workflow_dispatch' && inputs.platform == 'macos-intel'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Refresh Cargo.lock
-        run: cargo metadata --format-version 1 > /dev/null
-      - name: Upload Cargo.lock
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: updated-cargo-lock
-          path: Cargo.lock
-          if-no-files-found: error
-          retention-days: 1
-
   single-package:
     # Also lets a fork test a package on a branch before Build packages reaches main.
-    if: github.event_name == 'workflow_dispatch' && inputs.platform != 'full' && inputs.platform != 'macos-intel'
+    if: github.event_name == 'workflow_dispatch' && inputs.platform != 'full'
     uses: ./.github/workflows/build.yml
     with:
       platform: ${{ inputs.platform }}
