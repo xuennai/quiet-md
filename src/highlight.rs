@@ -89,11 +89,28 @@ fn vscode_md_style(t: fdl_core::markdown::MdToken) -> (Hsla, bool) {
     (rgb_hex(hex), italic)
 }
 
-/// The theme's `.token.*` colours (the light code palette by default), or VS Code Dark+ / Light+
-/// while colouring Markdown source and its embedded HTML / fenced code blocks.
+/// Official GitHub Primer Dark syntax palette (`@primer/primitives` / `github-markdown-css`),
+/// used when the active document theme is GitHub in dark mode instead of lightness-inverting Light.
+fn github_dark_tok_color(t: Tok) -> Hsla {
+    rgb_hex(match t {
+        Tok::Comment => 0x8b949e,
+        Tok::Keyword => 0xff7b72,
+        Tok::Tag => 0x7ee787,
+        Tok::String => 0xa5d6ff,
+        Tok::Number | Tok::Literal | Tok::Attr => 0x79c0ff,
+        Tok::Type => 0xffa657,
+        Tok::Title => 0xd2a8ff,
+    })
+}
+
+/// The theme's `.token.*` colours (the light code palette by default), GitHub Primer Dark
+/// in dark mode for the GitHub theme, or VS Code Dark+ / Light+ in Markdown source view.
 fn color(t: Tok) -> Hsla {
     if VSCODE_PALETTE.with(|p| p.get()) {
         return vscode_tok_color(t);
+    }
+    if crate::theme::dark() && crate::settings::prefs().theme_id() == "github" {
+        return github_dark_tok_color(t);
     }
     let key = match t {
         Tok::Comment => "syntax.comment",

@@ -384,6 +384,9 @@ pub struct RichTextElement {
     /// Unwrapped text as wide as its longest line (at least the parent), for
     /// a scroller around it: a code block that doesn't wrap (#161).
     pub fit_content: bool,
+    /// Byte offset of `text` inside the full block text when rendering a sliced suffix
+    /// (e.g. a footnote definition with its `[^id]: ` prefix hidden outside edit mode).
+    pub base_offset: usize,
 }
 
 pub struct Prepared {
@@ -980,6 +983,7 @@ impl Element for RichTextElement {
             (ts.ascent(id, font_size), px(f32::from(ts.descent(id, font_size)).abs()))
         });
         let mut eq_src: Vec<(usize, ObjSrc)> = vec![];
+        let base_offset = self.base_offset;
         let (text, runs) = if self.text.is_empty() {
             match &self.placeholder {
                 Some(ph) => {
@@ -993,7 +997,8 @@ impl Element for RichTextElement {
             }
         } else {
             let hl = self.highlight.as_ref().map(|f| f(&self.text.text));
-            let mut runs = build_runs(&self.text, &self.spec, self.marked.as_ref(), hl.as_ref());
+            let marked = self.marked.as_ref().and_then(|r| (r.end > base_offset).then(|| r.start.saturating_sub(base_offset)..r.end - base_offset));
+            let mut runs = build_runs(&self.text, &self.spec, marked.as_ref(), hl.as_ref());
             let mut text = self.text.text.clone();
             for (r, m) in self.text.spans() {
                 let Some(obj) = m.inline.as_ref() else { continue };
@@ -1083,21 +1088,24 @@ impl Element for RichTextElement {
             let mut eqno = eq_counter;
             let eqs: Vec<Rc<EqGeom>> = eq_src
                 .iter()
-                .map(|(ix, src)| match src {
-                    ObjSrc::Eq(src) => {
-                        let g = Rc::new(eq_geom(*ix, src, fs, spec.caption_math, row_w, color, eqno, window));
-                        eqno += math::numbers_in(src);
-                        g
+                .map(|(ix, src)| {
+                    let bix = base_offset + *ix;
+                    match src {
+                        ObjSrc::Eq(src) => {
+                            let g = Rc::new(eq_geom(bix, src, fs, spec.caption_math, row_w, color, eqno, window));
+                            eqno += math::numbers_in(src);
+                            g
+                        }
+                        ObjSrc::Btn(b, editing) => Rc::new(button_geom(bix, b, *editing, &spec, row_w, window)),
+                        ObjSrc::File(f) => Rc::new(file_geom(bix, f, &spec, row_w, window)),
+                        ObjSrc::Rem(r) => Rc::new(reminder_geom(bix, r, &spec, window)),
+                        ObjSrc::Doc(l) => Rc::new(doc_geom(bix, l, &spec, row_w, window)),
+                        ObjSrc::Note(id) => Rc::new(note_geom(bix, id, &spec, window)),
+                        ObjSrc::Script(sup, s) => Rc::new(script_geom(bix, *sup, s, &spec, window)),
                     }
-                    ObjSrc::Btn(b, editing) => Rc::new(button_geom(*ix, b, *editing, &spec, row_w, window)),
-                    ObjSrc::File(f) => Rc::new(file_geom(*ix, f, &spec, row_w, window)),
-                    ObjSrc::Rem(r) => Rc::new(reminder_geom(*ix, r, &spec, window)),
-                    ObjSrc::Doc(l) => Rc::new(doc_geom(*ix, l, &spec, row_w, window)),
-                    ObjSrc::Note(id) => Rc::new(note_geom(*ix, id, &spec, window)),
-                    ObjSrc::Script(sup, s) => Rc::new(script_geom(*ix, *sup, s, &spec, window)),
                 })
                 .collect();
-            let mut start = 0;
+            let mut start = base_offset;
             let mut out = vec![];
             let mut rows = vec![];
             let mut h = px(0.);

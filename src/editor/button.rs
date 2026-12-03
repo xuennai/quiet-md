@@ -278,6 +278,17 @@ impl Editor {
         self.scroll_to_block(b, cx);
     }
 
+    /// A footnote back-reference (`↩`) clicked: jump back to the block referencing `[^id]`.
+    pub(super) fn jump_to_footnote_ref(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(b) = self.core.footnote_ref_block(id) else { return };
+        self.core.unfold_to(b);
+        if self.core.dirty {
+            self.core.dirty = false;
+            cx.emit(EditorEvent::Changed);
+        }
+        self.scroll_to_block(b, cx);
+    }
+
     // ---- popover
 
     pub(super) fn button_hover(&mut self, p: Option<Point<Pixels>>, cx: &mut Context<Self>) {

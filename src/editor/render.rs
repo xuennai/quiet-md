@@ -314,6 +314,7 @@ impl R<'_> {
             button_edit: if self.ghost { None } else { self.ed.button_preview(id) },
             scroll: None,
             fit_content: false,
+            base_offset: 0,
         }
     }
 
@@ -722,8 +723,73 @@ impl R<'_> {
         )
     }
 
+    fn footnote_def_block(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> Option<AnyElement> {
+        if b.kind != BlockKind::Text || self.ghost { return None; }
+        let num = *self.ed.footnote_orders.get(&b.id)?;
+        let (fn_id, body_start) = footnote_def_prefix(&b.text.text)?;
+        let editing = !self.ed.read_only
+            && self.focused
+            && self.ed.core.sel.head.block == b.id
+            && !self.ed.core.in_block_mode();
+        if editing { return None; }
+        let spec = self.spec_for(b, env);
+        let (lh, size) = (spec.line_height, spec.size);
+        let body = b.text.slice(body_start..b.text.len());
+        let mut el = self.text_el(b.id, &body, spec, b.align, None);
+        el.base_offset = body_start;
+        let back_ref = self.ed.core.footnote_ref_block(fn_id).is_some().then(|| {
+            let target = fn_id.to_string();
+            div()
+                .id(("footnote-back", b.id.0))
+                .flex_none()
+                .h(px(lh))
+                .ml(px(6.))
+                .px(px(3.))
+                .rounded(px(3.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(Theme::fill_hover()))
+                .tip_above(crate::settings::tr("返回引用处", "Back to reference"), None)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |e, _, _, cx| {
+                        cx.stop_propagation();
+                        e.jump_to_footnote_ref(&target, cx);
+                    }),
+                )
+                .child(icon("undo", 13., Theme::link()))
+        });
+        Some(
+            div()
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .child(
+                            div()
+                                .flex_none()
+                                .min_w(px(20.))
+                                .h(px(lh))
+                                .mr(px(4.))
+                                .flex()
+                                .items_center()
+                                .whitespace_nowrap()
+                                .text_size(px(size))
+                                .text_color(Theme::text_caption())
+                                .child(format!("{num}.")),
+                        )
+                        .child(div().flex_1().min_w_0().child(el))
+                        .children(back_ref),
+                )
+                .child(self.children_of(b, env, cx))
+                .into_any_element(),
+        )
+    }
+
     fn text_block(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> AnyElement {
         if crate::settings::feishu() { return self.text_block_feishu(b, env, cx); }
+        if let Some(el) = self.footnote_def_block(b, env, cx) { return el; }
 
         let spec = self.spec_for(b, env);
         let placeholder = match b.kind {
@@ -1466,12 +1532,13 @@ impl Editor {
         let mut footnote_defs = vec![];
         let mut path = vec![];
         rows(&self.core.doc.blocks, orders, &mut path, 0., seed, &mut items, &mut keys, Some(&mut footnote_defs));
-        self.first_footnote = footnote_defs.first().map(|&ix| self.core.doc.blocks[ix].id);
+        self.footnote_orders.clear();
         for (i, ix) in footnote_defs.into_iter().enumerate() {
+            self.footnote_orders.insert(self.core.doc.blocks[ix].id, i + 1);
             let gap = if i == 0 { 20. } else { 6. };
             let key_ix = keys.len();
             push_row(&self.core.doc.blocks, ix, gap, orders, &mut path, seed, &mut items, &mut keys);
-            if i == 0 { keys[key_ix] ^= 0x517C_C1B7_2722_0A95; }
+            keys[key_ix] ^= (i as u64 + 1).wrapping_mul(0x517C_C1B7_2722_0A95);
         }
         items.push(Item::Below);
         keys.push(links);
@@ -1627,7 +1694,7 @@ impl Editor {
                 };
                 let last = sel_depth.is_some_and(ends);
                 let shift = self.drawn_shift(Flow::Rows, ix, glide.unwrap_or(b.id));
-                let footnote_sep = depth == 0 && self.first_footnote == Some(b.id);
+                let footnote_sep = depth == 0 && self.footnote_orders.get(&b.id) == Some(&1);
                 let row = div()
                     .relative()
                     .pt(px(gap))
@@ -2443,6 +2510,14 @@ fn spec_for_feishu(&self, b: &Block, env: Env) -> TextSpec {
     }
 }
 
+/// Split a Markdown footnote definition line `[^id]: body` into `(id, body_byte_start)`.
+fn footnote_def_prefix(s: &str) -> Option<(&str, usize)> {
+    let (id, n) = fdl_core::paste::footnote_ref(s)?;
+    let rest = s[n..].strip_prefix(':')?;
+    let body = rest.trim_start_matches([' ', '\t']);
+    Some((id, s.len() - body.len()))
+}
+
 /// A Markdown footnote's `[^id]: …` line: as footnotes are set, smaller (.875em) and in the caption colour.
 fn footnote_def_style(b: &Block, spec: &mut TextSpec, caption: Hsla) {
     if b.kind != BlockKind::Text || fdl_core::paste::footnote_def(&b.text.text).is_none() { return }
@@ -2620,6 +2695,7 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
 
 impl R<'_> {
 fn text_block_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> AnyElement {
+        if let Some(el) = self.footnote_def_block(b, env, cx) { return el; }
         let spec = self.spec_for(b, env);
         let placeholder = match b.kind {
             // Table cells never show the hint (only the caret does).
