@@ -209,6 +209,11 @@ fn inline_with_links(t: &RichText, file: bool) -> String {
                 InlineKind::Equation(src) => t.text[r].chars().map(|_| src.as_str()).collect::<String>(),
                 InlineKind::File(f) => t.text[r].chars().map(|_| f.name.as_str()).collect(),
                 InlineKind::Footnote(id) => { for _ in t.text[r].chars() { let _ = write!(out, "<sup>{}</sup>", esc(id)); } continue }
+                InlineKind::Script { sup, text } => {
+                    let tag = if *sup { "sup" } else { "sub" };
+                    for _ in t.text[r].chars() { let _ = write!(out, "<{tag}>{}</{tag}>", esc(text)); }
+                    continue
+                }
                 _ => {
                     let (text, link) = crate::docxml::raw_summary(&obj.xml);
                     match link.filter(|l| matches!(obj.kind, InlineKind::Button(_)) && crate::paste::link_ok(l)) {

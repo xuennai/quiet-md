@@ -1405,13 +1405,46 @@ impl Editor {
         self.heading_orders = core::heading_orders(&self.core.doc.blocks);
         let orders = &self.heading_orders;
         #[allow(clippy::too_many_arguments)]
-        fn rows(list: &[Block], orders: &rustc_hash::FxHashMap<BlockId, String>, path: &mut Vec<usize>, lead: f32, seed: u64, items: &mut Vec<Item>, keys: &mut Vec<u64>) {
+        fn push_row(list: &[Block], ix: usize, gap: f32, orders: &rustc_hash::FxHashMap<BlockId, String>, path: &mut Vec<usize>, seed: u64, items: &mut Vec<Item>, keys: &mut Vec<u64>) {
+            path.push(ix);
+            let mut h = FxHasher::default();
+            seed.hash(&mut h);
+            gap.to_bits().hash(&mut h);
+            path.len().hash(&mut h);
+            hash_block(&list[ix], orders, &mut h);
+            items.push(Item::Block { path: path.clone(), gap });
+            keys.push(h.finish());
+            if flattens(&list[ix]) {
+                rows(&list[ix].children, orders, path, 8., seed, items, keys, None);
+            }
+            path.pop();
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn rows(
+            list: &[Block],
+            orders: &rustc_hash::FxHashMap<BlockId, String>,
+            path: &mut Vec<usize>,
+            lead: f32,
+            seed: u64,
+            items: &mut Vec<Item>,
+            keys: &mut Vec<u64>,
+            mut deferred_footnotes: Option<&mut Vec<usize>>,
+        ) {
             let visible = visible_with_gaps(list, TOP);
             let mut k = 0;
             while k < visible.len() {
                 let (ix, gap) = visible[k];
                 // A nested column starts 8px below its parent (`children_of`).
                 let gap = gap + if k == 0 { lead } else { 0. };
+                if path.is_empty()
+                    && list[ix].kind == BlockKind::Text
+                    && fdl_core::paste::footnote_def(&list[ix].text.text).is_some()
+                    && let Some(defs) = deferred_footnotes.as_deref_mut()
+                {
+                    defs.push(ix);
+                    k += 1;
+                    continue;
+                }
                 if let Some(end) = image_row_end(list, &visible, k) {
                     let range = ix..visible[end - 1].0 + 1;
                     let mut h = FxHasher::default();
@@ -1426,22 +1459,20 @@ impl Editor {
                     k = end;
                     continue;
                 }
-                path.push(ix);
-                let mut h = FxHasher::default();
-                seed.hash(&mut h);
-                gap.to_bits().hash(&mut h);
-                path.len().hash(&mut h);
-                hash_block(&list[ix], orders, &mut h);
-                items.push(Item::Block { path: path.clone(), gap });
-                keys.push(h.finish());
-                if flattens(&list[ix]) {
-                    rows(&list[ix].children, orders, path, 8., seed, items, keys);
-                }
-                path.pop();
+                push_row(list, ix, gap, orders, path, seed, items, keys);
                 k += 1;
             }
         }
-        rows(&self.core.doc.blocks, orders, &mut vec![], 0., seed, &mut items, &mut keys);
+        let mut footnote_defs = vec![];
+        let mut path = vec![];
+        rows(&self.core.doc.blocks, orders, &mut path, 0., seed, &mut items, &mut keys, Some(&mut footnote_defs));
+        self.first_footnote = footnote_defs.first().map(|&ix| self.core.doc.blocks[ix].id);
+        for (i, ix) in footnote_defs.into_iter().enumerate() {
+            let gap = if i == 0 { 20. } else { 6. };
+            let key_ix = keys.len();
+            push_row(&self.core.doc.blocks, ix, gap, orders, &mut path, seed, &mut items, &mut keys);
+            if i == 0 { keys[key_ix] ^= 0x517C_C1B7_2722_0A95; }
+        }
         items.push(Item::Below);
         keys.push(links);
         for (id, nonce) in nonces {
@@ -1596,10 +1627,14 @@ impl Editor {
                 };
                 let last = sel_depth.is_some_and(ends);
                 let shift = self.drawn_shift(Flow::Rows, ix, glide.unwrap_or(b.id));
+                let footnote_sep = depth == 0 && self.first_footnote == Some(b.id);
                 let row = div()
                     .relative()
                     .pt(px(gap))
                     .pl(px(25. * depth as f32))
+                    .when(footnote_sep, |d| {
+                        d.child(div().w_full().h(px(1.)).mb(px(12.)).bg(theme::style().color("hr.color").unwrap_or_else(Theme::line_divider)))
+                    })
                     .when(dimmed, |d| d.opacity(0.))
                     .children(bgs.into_iter().map(|(d, fill)| {
                         div()
@@ -2312,11 +2347,11 @@ fn md_alert_meta(md: &str) -> (&'static str, Option<u32>, String) {
     let lower = raw.to_ascii_lowercase();
     let (icon_name, hex) = match lower.as_str() {
         "note" | "info" | "todo" => ("info", Some(0x0969da)),
-        "tip" | "hint" | "success" | "check" | "done" => ("circle-check", Some(0x1a7f37)),
-        "important" | "abstract" | "summary" | "tldr" | "example" => ("info", Some(0x8250df)),
-        "warning" | "attention" => ("info", Some(0x9a6700)),
+        "tip" | "hint" | "success" | "check" | "done" => ("alert-tip", Some(0x1a7f37)),
+        "important" | "abstract" | "summary" | "tldr" | "example" => ("alert-important", Some(0x8250df)),
+        "warning" | "attention" => ("alert-warning", Some(0x9a6700)),
         "question" | "help" | "faq" => ("circle-help", Some(0x9a6700)),
-        "caution" | "danger" | "error" | "failure" | "fail" | "missing" | "bug" => ("octagon-x", Some(0xcf222e)),
+        "caution" | "danger" | "error" | "failure" | "fail" | "missing" | "bug" => ("alert-caution", Some(0xcf222e)),
         "quote" | "cite" => ("quote", None),
         _ => ("info", Some(0x0969da)),
     };

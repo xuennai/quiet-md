@@ -556,6 +556,10 @@ pub fn to_inline(kind: InlineKind) -> Inline {
         }
         InlineKind::DocLink(l) => format!("<cite type=\"doc\" doc-id=\"{}\" file-type=\"docx\">{}</cite>", esc_attr(&l.id), esc(&l.title)),
         InlineKind::Footnote(id) => format!("<footnote-ref id=\"{}\"/>", esc_attr(id)),
+        InlineKind::Script { sup, text } => {
+            let tag = if *sup { "sup" } else { "sub" };
+            format!("<{tag}>{}</{tag}>", esc(text))
+        }
         InlineKind::Other { tag } => format!("<{tag}/>"),
     };
     // Read back, so that both halves are exactly what a reload will give.
@@ -604,6 +608,10 @@ fn inline_of(e: &Element) -> Inline {
             e.attr("doc-id").or_else(|| e.attr("href")).map(|id| InlineKind::DocLink(InlineDocLink { id: id.to_string(), title: code_text(&e.children) }))
         }
         "footnote-ref" => e.attr("id").filter(|id| !id.is_empty()).map(|id| InlineKind::Footnote(id.to_string())),
+        "sup" | "sub" => {
+            let text = code_text(&e.children);
+            (!text.is_empty()).then(|| InlineKind::Script { sup: e.name == "sup", text })
+        }
         _ => None,
     };
     Inline { kind: kind.unwrap_or_else(|| InlineKind::Other { tag: e.name.clone() }), xml: serialize_el(e) }

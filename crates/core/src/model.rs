@@ -72,6 +72,8 @@ pub enum InlineKind {
     /// `<footnote-ref id="1"/>`: a Markdown footnote reference `[^1]`, drawn
     /// as a superscript that jumps to its `[^1]: …` line.
     Footnote(String),
+    /// `<sup>` / `<sub>`: superscript or subscript inline text.
+    Script { sup: bool, text: String },
     /// Kept verbatim and shown as its text (`<cite type="user">`, ...).
     Other { tag: String },
 }
@@ -130,6 +132,12 @@ impl Inline {
     pub fn footnote(&self) -> Option<&str> {
         match &self.kind {
             InlineKind::Footnote(id) => Some(id),
+            _ => None,
+        }
+    }
+    pub fn script(&self) -> Option<(bool, &str)> {
+        match &self.kind {
+            InlineKind::Script { sup, text } => Some((*sup, text)),
             _ => None,
         }
     }

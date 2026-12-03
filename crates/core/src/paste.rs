@@ -325,14 +325,16 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                     trim_end_spaces(para);
                     para.push("\n", ctx.marks.clone());
                 }
-                // Superscript / subscript text is wrapped in parentheses.
+                // Superscript / subscript: inline Script object drawn smaller and vertically offset.
                 "sup" | "sub" => {
-                    let c = inline_ctx(n, &t, &st, ctx);
-                    para.push("(", c.marks.clone());
-                    for ch in n.children.borrow().iter() {
-                        node(ch, &c, out, para);
+                    let mut text = String::new();
+                    raw_text(n, &mut text);
+                    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !collapsed.is_empty() {
+                        let mut marks = ctx.marks.clone();
+                        marks.inline = Some(crate::docxml::to_inline(InlineKind::Script { sup: t == "sup", text: collapsed }));
+                        para.push(crate::editor::core::EQUATION, marks);
                     }
-                    para.push(")", c.marks.clone());
                 }
                 "img" => {
                     flush(para, ctx, out);
@@ -384,6 +386,10 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                 "dl" => {
                     flush(para, ctx, out);
                     definition_list(n, &bctx, out);
+                }
+                "details" => {
+                    flush(para, ctx, out);
+                    html_details(n, &bctx, out);
                 }
                 "dt" => {
                     flush(para, ctx, out);
@@ -589,6 +595,30 @@ fn definition_list(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>) {
     }
     let mut term = None;
     walk(n, ctx, out, &mut term);
+}
+
+/// HTML `<details>`: `<summary>` becomes a foldable text block (`folded = !open`) and the rest
+/// of its children nest underneath.
+fn html_details(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>) {
+    let is_open = attr(n, "open").is_some();
+    let mut summary = None;
+    let mut kids = vec![];
+    let mut para = RichText::default();
+    for ch in n.children.borrow().iter() {
+        if summary.is_none() && tag(ch).as_deref() == Some("summary") {
+            let mut sum_blocks = vec![];
+            container(ch, ctx, &mut sum_blocks);
+            if let Some(first) = sum_blocks.into_iter().find(|b| !b.text.is_empty()) {
+                summary = Some(first.text);
+            }
+            continue;
+        }
+        node(ch, ctx, &mut kids, &mut para);
+    }
+    flush(&mut para, ctx, &mut kids);
+    let mut b = Block::new(BlockKind::Text, summary.unwrap_or_else(|| RichText::plain("Details"))).with_children(kids);
+    b.folded = !is_open && !b.children.is_empty();
+    out.push(b);
 }
 
 fn list(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, ordered: bool) {
@@ -1016,12 +1046,116 @@ pub struct Off {
     pub ordered: bool,
     pub todo: bool,
     pub quote: bool,
+    pub quote_depth: u8,
     pub code_divider: bool,
     /// Importing a whole file: blank lines only separate blocks, and a line
     /// holding just `![alt](src)` is an image.
     pub file: bool,
     /// A Markdown file edited as itself: an image keeps its alt text (as its caption).
     pub alt: bool,
+}
+
+/// Opening `<details ...>` tag: returns `(is_open, remainder_after_open_tag)` if `line` opens one.
+fn details_open_tag(line: &str) -> Option<(bool, &str)> {
+    let t = line.trim_start();
+    if !t.as_bytes().get(..8).is_some_and(|b| b.eq_ignore_ascii_case(b"<details")) { return None; }
+    let next = *t.as_bytes().get(8)?;
+    if next != b'>' && !next.is_ascii_whitespace() && next != b'/' { return None; }
+    let close = t.find('>')?;
+    let attrs = &t[8..close];
+    let is_open = attrs.split(|c: char| c.is_ascii_whitespace() || c == '=').any(|w| w.eq_ignore_ascii_case("open"));
+    Some((is_open, &t[close + 1..]))
+}
+
+fn contains_ci(haystack: &str, needle: &str) -> Option<usize> {
+    haystack.to_ascii_lowercase().find(needle)
+}
+
+/// Multi-line `<details>…</details>` block (may contain blank lines and Markdown inside):
+/// becomes a foldable text block with `<summary>` as header (`folded = !open`) and inner
+/// content parsed as Markdown/HTML children.
+fn parse_details(lines: &[&str], off: Off) -> Option<(Block, usize)> {
+    let (is_open, first_rest) = details_open_tag(lines.first()?)?;
+    let mut depth = 1usize;
+    let mut end = None;
+    let mut last_before = "";
+    if let Some(pos) = contains_ci(first_rest, "</details>") {
+        end = Some(0);
+        last_before = &first_rest[..pos];
+    } else {
+        for (idx, line) in lines.iter().enumerate().skip(1) {
+            if details_open_tag(line).is_some() { depth += 1; }
+            if let Some(pos) = contains_ci(line, "</details>") {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(idx);
+                    last_before = &line[..pos];
+                    break;
+                }
+            }
+        }
+    }
+    let end = end?;
+    let mut inner: Vec<&str> = vec![];
+    if end == 0 {
+        if !last_before.trim().is_empty() { inner.push(last_before); }
+    } else {
+        if !first_rest.trim().is_empty() { inner.push(first_rest); }
+        inner.extend_from_slice(&lines[1..end]);
+        if !last_before.trim().is_empty() { inner.push(last_before); }
+    }
+    let mut summary = RichText::plain("Details");
+    let mut body_start = 0usize;
+    while body_start < inner.len() && inner[body_start].trim().is_empty() { body_start += 1; }
+    let mut body_lines: Vec<&str> = inner[body_start..].to_vec();
+    if let Some(&first) = body_lines.first()
+        && let Some(s_pos) = contains_ci(first, "<summary")
+        && let Some(gt_rel) = first[s_pos..].find('>')
+    {
+        let after_open = &first[s_pos + gt_rel + 1..];
+        let mut sum_html = String::new();
+        let mut consumed = 0usize;
+        if let Some(e_pos) = contains_ci(after_open, "</summary>") {
+            sum_html.push_str(&after_open[..e_pos]);
+            let rest = &after_open[e_pos + 10..];
+            consumed = 1;
+            body_lines.remove(0);
+            if !rest.trim().is_empty() { body_lines.insert(0, rest); }
+        } else {
+            sum_html.push_str(after_open);
+            let mut tail: Option<&str> = None;
+            for (k, &line) in body_lines.iter().enumerate().skip(1) {
+                sum_html.push('\n');
+                if let Some(e_pos) = contains_ci(line, "</summary>") {
+                    sum_html.push_str(&line[..e_pos]);
+                    tail = Some(&line[e_pos + 10..]);
+                    consumed = k + 1;
+                    break;
+                }
+                sum_html.push_str(line);
+            }
+            if consumed > 0 {
+                body_lines.drain(..consumed);
+                if let Some(rest) = tail.filter(|r| !r.trim().is_empty()) {
+                    body_lines.insert(0, rest);
+                }
+            }
+        }
+        if consumed > 0 {
+            let parsed_sum = read_html(&sum_html, off);
+            if let Some(first_b) = parsed_sum.into_iter().find(|b| !b.text.is_empty()) {
+                summary = first_b.text;
+            }
+        }
+    }
+    while body_lines.first().is_some_and(|l| l.trim().is_empty()) { body_lines.remove(0); }
+    while body_lines.last().is_some_and(|l| l.trim().is_empty()) { body_lines.pop(); }
+    let min_ind = body_lines.iter().filter(|l| !l.trim().is_empty()).map(|l| indent_of(l)).min().unwrap_or(0);
+    let dedented: Vec<&str> = body_lines.iter().map(|l| dedent(l, min_ind)).collect();
+    let kids = if dedented.is_empty() { vec![] } else { md_blocks(&dedented, off, None) };
+    let mut b = Block::new(BlockKind::Text, summary).with_children(kids);
+    b.folded = !is_open && !b.children.is_empty();
+    Some((b, end + 1))
 }
 
 fn indent_of(line: &str) -> usize {
@@ -1175,15 +1309,19 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         if let Some(s) = spans.as_deref_mut() { s.resize(out.len(), (mark.1, i.min(lines.len()))); }
         mark = (out.len(), i);
         if i >= lines.len() { break; }
+        if off.file && let Some((b, n)) = parse_details(&lines[i..], off) {
+            out.push(b);
+            i += n;
+            last_list = false;
+            continue;
+        }
         while parsed.peek().is_some_and(|(start, _, _)| *start < i) { parsed.next(); }
         if parsed.peek().is_some_and(|(start, _, _)| *start == i) {
             let (_, end, blocks) = parsed.next().unwrap();
-            if !blocks.is_empty() {
-                out.extend(blocks);
-                i = end;
-                last_list = false;
-                continue;
-            }
+            out.extend(blocks);
+            i = end;
+            last_list = false;
+            continue;
         }
         let line = lines[i];
         // Blank lines are empty paragraphs (none before the first block).
@@ -1296,7 +1434,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             i += 1;
             continue;
         }
-        if quote_line(body).is_some() && !off.quote {
+        if quote_line(body).is_some() && !off.quote && off.quote_depth < 8 {
             let mut sub = vec![];
             while i < lines.len() {
                 let Some(r) = quote_line(lines[i].trim()) else {
@@ -1314,7 +1452,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             }
             // In a Markdown file edited as itself too: the callout keeps its `[!type]` (`md`) to be written back.
             if let Some(b) = md_callout(&sub, off) { out.push(b); continue; }
-            let kids = md_blocks(&sub, Off { quote: true, ..off }, None);
+            let kids = md_blocks(&sub, Off { quote_depth: off.quote_depth + 1, ..off }, None);
             if !kids.is_empty() {
                 out.push(Block::new(BlockKind::Quote, RichText::default()).with_children(kids));
             }
@@ -1613,7 +1751,7 @@ fn md_callout(lines: &[&str], off: Off) -> Option<Block> {
         rest[0] = body;
         (e.to_string(), "orange", None, rest, None)
     };
-    let mut kids = md_blocks(&rest, Off { quote: true, ..off }, None);
+    let mut kids = md_blocks(&rest, Off { quote_depth: off.quote_depth + 1, ..off }, None);
     if let Some(t) = title {
         let mut t = md_inline(&t);
         let n = t.len();
@@ -2801,5 +2939,40 @@ mod tests {
         assert!(!md_blocks[1].text.runs.is_empty() && md_blocks[1].text.runs.iter().all(|r| r.marks.bold));
         assert_eq!(md_blocks[1].children.len(), 1);
         assert_eq!(md_blocks[1].children[0].text.text, "Definition for term 2 Continued on another line");
+    }
+
+    #[test]
+    fn github_html_sub_sup_details_comments_and_nested_quotes() {
+        let off = super::Off { file: true, ..Default::default() };
+
+        // HTML <sub> and <sup> become real Script inline objects, not parenthesized text.
+        let sub_sup = super::markdown_to_blocks("H<sub>2</sub>O and E = mc<sup>2</sup>\n", off);
+        assert_eq!(sub_sup.len(), 1);
+        assert!(!sub_sup[0].text.text.contains("(2)"), "{:?}", sub_sup[0].text);
+        let scripts: Vec<(bool, &str)> = sub_sup[0].text.runs.iter().filter_map(|r| r.marks.inline.as_ref().and_then(|i| i.script())).collect();
+        assert_eq!(scripts, [(false, "2"), (true, "2")]);
+
+        // Nested blockquotes (> >) nest as child BlockKind::Quote.
+        let quotes = super::markdown_to_blocks("> Outer\n>\n> > Nested blockquote.\n", off);
+        assert_eq!(quotes.len(), 1);
+        assert_eq!(quotes[0].kind, crate::model::BlockKind::Quote);
+        assert!(quotes[0].children.iter().any(|c| c.kind == crate::model::BlockKind::Quote && c.children.first().is_some_and(|n| n.text.text == "Nested blockquote.")), "{quotes:?}");
+
+        // Collapsible <details>: collapsed by default, expanded with `open`, inner Markdown list parsed, no leaked </details>.
+        let details = super::markdown_to_blocks("<details>\n  <summary>Click to expand</summary>\n\n  - One\n  - Two\n</details>\n", off);
+        assert_eq!(details.len(), 1, "{details:?}");
+        assert_eq!(details[0].text.text, "Click to expand");
+        assert!(details[0].folded);
+        assert_eq!(details[0].children.len(), 2);
+        assert_eq!(details[0].children[0].kind, crate::model::BlockKind::Bullet);
+        assert_eq!(details[0].children[0].text.text, "One");
+        let open_details = super::markdown_to_blocks("<details open>\n  <summary>Open</summary>\n  Body\n</details>\n", off);
+        assert_eq!(open_details.len(), 1);
+        assert!(!open_details[0].folded);
+
+        // Multi-line HTML comment is hidden instead of leaking raw text.
+        let comment = super::markdown_to_blocks("Before\n\n<!--\n  Author: DevTester\n-->\n\nAfter\n", off);
+        let texts: Vec<&str> = comment.iter().map(|b| b.text.text.as_str()).collect();
+        assert_eq!(texts, ["Before", "After"], "{comment:?}");
     }
 }

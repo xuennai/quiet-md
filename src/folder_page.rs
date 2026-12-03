@@ -222,6 +222,7 @@ fn thumb_blocks(blocks: &[crate::model::Block], budget: &mut usize, depth: usize
                 crate::model::InlineKind::Reminder(reminder) => crate::editor::reminder::reminder_label(reminder, " "),
                 crate::model::InlineKind::DocLink(doc) => display_title(&doc.title).to_string(),
                 crate::model::InlineKind::Footnote(id) => format!("[{id}]"),
+                crate::model::InlineKind::Script { text, .. } => text.clone(),
                 crate::model::InlineKind::Other { tag } => tag.clone(),
             }).map(|label| label.chars().take(160).collect::<String>());
             if let Some(inline) = &marks.inline { match &inline.kind {

@@ -1496,6 +1496,10 @@ fn inline(t: &RichText, files: &mut impl FnMut(&InlineKind) -> Option<String>) -
             Some(src) => t.text[r].chars().map(|_| format!("${src}$")).collect(),
             None => match &m.inline {
                 Some(Inline { kind: InlineKind::Footnote(id), .. }) => t.text[r].chars().map(|_| format!("[^{id}]")).collect(),
+                Some(Inline { kind: InlineKind::Script { sup, text }, .. }) => {
+                    let tag = if *sup { "sup" } else { "sub" };
+                    t.text[r].chars().map(|_| format!("<{tag}>{text}</{tag}>")).collect()
+                }
                 Some(Inline { kind: InlineKind::File(f), .. }) => t.text[r].chars().map(|_| f.name.clone()).collect(),
                 Some(obj) => {
                     // An 打开超链接 button exports as a link.
@@ -1657,7 +1661,7 @@ fn lost_in(bs: &[Block], cell: bool, out: &mut std::collections::BTreeSet<Loss>)
             for (_, m) in b.text.spans() {
                 if m.text_color.is_some() || m.bg_color.is_some() { out.insert(Loss::Colors); }
                 match m.inline.as_ref().map(|i| &i.kind) {
-                    None | Some(InlineKind::Equation(_)) => {}
+                    None | Some(InlineKind::Equation(_) | InlineKind::Script { .. }) => {}
                     Some(InlineKind::File(_)) => { out.insert(Loss::Files); }
                     Some(_) => { out.insert(Loss::Objects); }
                 }

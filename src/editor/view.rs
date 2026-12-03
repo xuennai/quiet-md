@@ -335,6 +335,8 @@ pub struct Editor {
     pub(super) file: super::file::FileUi,
     /// Numbers of auto-numbered headings, refreshed each frame.
     pub(super) heading_orders: rustc_hash::FxHashMap<BlockId, String>,
+    /// First top-level footnote definition block shown at the bottom of the page.
+    pub(super) first_footnote: Option<BlockId>,
     /// (rows, cols) under the pointer in the "+" panel's table / column size picker.
     pub(super) size_pick: (usize, usize),
     pub modified: u64,
@@ -576,6 +578,7 @@ impl Editor {
             img: super::image::ImageUi::new(window.window_handle(), cx),
             file: super::file::FileUi::new(),
             heading_orders: Default::default(),
+            first_footnote: None,
             size_pick: (0, 0),
             modified,
             created: modified,
