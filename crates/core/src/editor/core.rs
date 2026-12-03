@@ -3496,6 +3496,7 @@ impl Core {
             ordered: matches!(kind, Some(BlockKind::Ordered { .. })),
             todo: matches!(kind, Some(BlockKind::Todo { .. })),
             quote: self.parent_kind_is(id, |k| matches!(k, BlockKind::Quote)),
+            quote_depth: 0,
             code_divider: self.parent_kind_is(id, |k| matches!(k, BlockKind::Callout { .. })),
             file: false,
             alt: false,

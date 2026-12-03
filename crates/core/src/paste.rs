@@ -99,7 +99,7 @@ fn reparse_markdown(blocks: &mut [Block]) {
 
 /// Content that never becomes document text.
 const SKIP: &[&str] = &[
-    "head", "title", "meta", "link", "style", "script", "noscript", "template", "iframe", "object", "embed", "video", "audio",
+    "head", "title", "meta", "link", "style", "script", "noscript", "template", "object", "embed", "video", "audio",
     "canvas", "svg", "math", "button", "select", "option", "textarea", "input", "map", "area", "source", "track",
 ];
 
@@ -391,6 +391,12 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                     flush(para, ctx, out);
                     html_details(n, &bctx, out);
                 }
+                "iframe" => {
+                    flush(para, ctx, out);
+                    if let Some(b) = iframe_card(n) {
+                        out.push(b);
+                    }
+                }
                 "dt" => {
                     flush(para, ctx, out);
                     let mut dt_ctx = bctx.clone();
@@ -619,6 +625,47 @@ fn html_details(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>) {
     let mut b = Block::new(BlockKind::Text, summary.unwrap_or_else(|| RichText::plain("Details"))).with_children(kids);
     b.folded = !is_open && !b.children.is_empty();
     out.push(b);
+}
+
+/// Embedded `<iframe>`: rendered as a clickable card with title and external link
+/// (YouTube `/embed/<id>` URLs normalize to `watch?v=<id>` so opening in browser plays cleanly).
+fn iframe_card(n: &Handle) -> Option<Block> {
+    let raw = attr(n, "src")?.trim().to_string();
+    if !link_ok(&raw) { return None; }
+    let url = youtube_watch_url(&raw).unwrap_or(raw);
+    let title = attr(n, "title")
+        .or_else(|| attr(n, "aria-label"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| url.clone());
+    let is_video = url.contains("youtube.com") || url.contains("youtu.be") || url.contains("vimeo.com") || url.contains("bilibili.com");
+    let emoji = if is_video { "🎬" } else { "🌐" };
+    let mut head = RichText::default();
+    head.push(&title, Marks { bold: true, link: Some(url.clone()), ..Marks::default() });
+    let mut link_line = RichText::default();
+    link_line.push(&url, Marks { link: Some(url.clone()), ..Marks::default() });
+    let kids = if title == link_line.text {
+        vec![Block::new(BlockKind::Text, head)]
+    } else {
+        vec![Block::new(BlockKind::Text, head), Block::new(BlockKind::Text, link_line)]
+    };
+    let kind = BlockKind::Callout {
+        emoji: emoji.into(),
+        bg: Some(ColorName("light-gray".into())),
+        border: Some(ColorName("gray".into())),
+        text_color: None,
+        md: None,
+    };
+    Some(Block::new(kind, RichText::default()).with_children(kids))
+}
+
+fn youtube_watch_url(src: &str) -> Option<String> {
+    let lower = src.to_ascii_lowercase();
+    let pos = lower.find("youtube.com/embed/").or_else(|| lower.find("youtube-nocookie.com/embed/"))?;
+    let id_pos = pos + lower[pos..].find("/embed/")? + "/embed/".len();
+    let id = src[id_pos..].split(['?', '&', '#', '/']).next()?.trim();
+    if id.is_empty() { return None; }
+    Some(format!("https://www.youtube.com/watch?v={id}"))
 }
 
 fn list(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, ordered: bool) {
@@ -2974,5 +3021,16 @@ mod tests {
         let comment = super::markdown_to_blocks("Before\n\n<!--\n  Author: DevTester\n-->\n\nAfter\n", off);
         let texts: Vec<&str> = comment.iter().map(|b| b.text.text.as_str()).collect();
         assert_eq!(texts, ["Before", "After"], "{comment:?}");
+
+        // Embedded <iframe> becomes a clickable card with title and normalized YouTube watch link.
+        let iframe = super::markdown_to_blocks(
+            "<iframe width=\"560\" height=\"315\" src=\"https://www.youtube.com/embed/dQw4w9WgXcQ\" title=\"YouTube video player\"></iframe>\n",
+            off,
+        );
+        assert_eq!(iframe.len(), 1, "{iframe:?}");
+        assert!(matches!(iframe[0].kind, crate::model::BlockKind::Callout { .. }));
+        assert_eq!(iframe[0].children[0].text.text, "YouTube video player");
+        assert_eq!(iframe[0].children[1].text.text, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert_eq!(iframe[0].children[0].text.runs[0].marks.link.as_deref(), Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
     }
 }
