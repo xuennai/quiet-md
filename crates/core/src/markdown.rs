@@ -2100,12 +2100,10 @@ fn build_source_map(raw_block: &str, base_offset: usize) -> SourceMap {
                     | TagEnd::Item
                     | TagEnd::TableCell
                     | TagEnd::BlockQuote(_),
-            ) => {
-                if !plain.is_empty() && !plain.ends_with('\n') {
-                    let ps = plain.len();
-                    plain.push('\n');
-                    segs.push((ps, plain.len(), base_offset + rel.end, base_offset + rel.end));
-                }
+            ) if !plain.is_empty() && !plain.ends_with('\n') => {
+                let ps = plain.len();
+                plain.push('\n');
+                segs.push((ps, plain.len(), base_offset + rel.end, base_offset + rel.end));
             }
             _ => {}
         }
