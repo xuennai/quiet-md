@@ -2774,6 +2774,11 @@ impl Window {
         }
     }
 
+    /// quiet.md: the last frame's tab stops in tab order (a focus trap keeps to those it contains).
+    pub fn tab_stops(&mut self) -> Vec<FocusHandle> {
+        self.rendered_frame.tab_stops.ordered()
+    }
+
     /// Move focus to previous tab stop.
     pub fn focus_prev(&mut self, cx: &mut App) {
         if !self.focus_enabled {

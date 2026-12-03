@@ -477,8 +477,8 @@ impl PageSort {
 
 pub struct FolderPage {
     pub grid: bool,
-    folder_grid_scroll: UniformListScrollHandle,
-    folder_list_scroll: UniformListScrollHandle,
+    pub(crate) folder_grid_scroll: UniformListScrollHandle,
+    pub(crate) folder_list_scroll: UniformListScrollHandle,
     grid_scrollbar: Rc<crate::design::ScrollBar>,
     list_scrollbar: Rc<crate::design::ScrollBar>,
     /// The 搜索 dialog's results (`search.rs`).
@@ -949,6 +949,7 @@ impl Workspace {
 
     pub(crate) fn render_page_list(&self, entries: &Rc<Vec<Entry>>, cx: &mut Context<Self>) -> AnyElement {
         let list_scroll = &self.folder_page.folder_list_scroll;
+        self.page_nav.cols.set(1);
         let cols = COLS.to_vec();
         let sort = self.folder_page.sort_col();
         // The title is sized at about three times a column.
@@ -1062,6 +1063,7 @@ impl Workspace {
         let col_w = (avail - gap * (n - 1) as f32) / n as f32;
         let card_h = col_w * (6. / 5.);
         let rows = entries.len().div_ceil(n);
+        self.page_nav.cols.set(n);
         let grid = uniform_list("page-grid-area", rows, cx.processor(move |workspace, range: std::ops::Range<usize>, window, cx| {
             let cards: Vec<AnyElement> = range.map(|row| {
                 let start = row * n;

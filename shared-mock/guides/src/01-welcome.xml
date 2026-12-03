@@ -23,14 +23,14 @@
 <p>Read them in order, or jump straight to what you need. In the sidebar they are grouped in folders: {{folder:documents}}, {{folder:markdown-files}}, {{folder:boards-folder}}, {{folder:data-tables-folder}} and {{folder:everyday}}. {{folder:markdown-files}}, {{folder:boards-folder}} and {{folder:data-tables-folder}} each hold a real file to try.</p>
 <table><colgroup><col width="300"/><col width="390"/></colgroup><thead><tr><th><p>Guide</p></th><th><p>What you will learn</p></th></tr></thead><tbody>
 <tr><td><p>{{doc:writing}}</p></td><td><p>Headings, text styles, colors, links, lists, tasks, quotes, callouts, reminders and buttons</p></td></tr>
-<tr><td><p>{{doc:tables}}</p></td><td><p>Tables, columns, code blocks and LaTeX equations</p></td></tr>
+<tr><td><p>{{doc:tables}}</p></td><td><p>Tables and their captions, columns, code blocks, Mermaid diagrams and LaTeX equations</p></td></tr>
 <tr><td><p>{{doc:media}}</p></td><td><p>Images, cropping, attachments, document icons and covers</p></td></tr>
-<tr><td><p>{{doc:markdown}}</p></td><td><p>Markdown files edited where they are, Markdown shortcuts and Markdown export</p></td></tr>
+<tr><td><p>{{doc:markdown}}</p></td><td><p>Markdown files edited where they are, sharing a vault with Obsidian, Markdown shortcuts, export and converting a document</p></td></tr>
 <tr><td><p>{{doc:boards}}</p></td><td><p>Shapes, connected arrows, sticky notes and sketches on a board</p></td></tr>
 <tr><td><p>{{doc:data-tables}}</p></td><td><p>Records with typed fields, filters, sorts and groups</p></td></tr>
-<tr><td><p>{{doc:organize}}</p></td><td><p>Folders, pins, backlinks, search, reading mode and trash</p></td></tr>
-<tr><td><p>{{doc:data}}</p></td><td><p>Importing, exporting, printing, backups and moving your documents</p></td></tr>
-<tr><td><p>{{doc:personalize}}</p></td><td><p>Themes, custom CSS, shortcuts, quick notes and interface language</p></td></tr>
+<tr><td><p>{{doc:organize}}</p></td><td><p>Folders, sorting, pins, backlinks, back and forward, search, reading mode, focused writing and trash</p></td></tr>
+<tr><td><p>{{doc:data}}</p></td><td><p>Importing (from other apps too), exporting, printing, backups and moving your documents</p></td></tr>
+<tr><td><p>{{doc:personalize}}</p></td><td><p>Themes, custom CSS, shortcuts, quick notes, Vim mode, software updates and interface language</p></td></tr>
 </tbody></table>
 <p>A new version of Quiet may come with updated guides. Click Import the latest guide in Settings › About to get them in a new folder; these guides and your documents stay as they are.</p>
 <h1>Shortcuts worth remembering</h1>
@@ -41,6 +41,7 @@
 <tr><td><p><code>⌘ K</code></p></td><td><p>Add or edit a link</p></td></tr>
 <tr><td><p><code>Tab</code> / <code>⇧ Tab</code></p></td><td><p>Indent / Outdent</p></td></tr>
 <tr><td><p><code>⌘ Z</code> / <code>⌘ ⇧ Z</code></p></td><td><p>Undo / Redo</p></td></tr>
+<tr><td><p><code>⌘ [</code> / <code>⌘ ]</code></p></td><td><p>Back / Forward through the documents you opened</p></td></tr>
 <tr><td><p><code>⌘ ⌥ B</code> / <code>⌘ /</code></p></td><td><p>Toggle the sidebar / View shortcuts</p></td></tr>
 </tbody></table>
 <h1>Your notes belong to you</h1>

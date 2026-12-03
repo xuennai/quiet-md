@@ -627,7 +627,7 @@ impl Workspace {
                 if let Some(then) = then { then(w, &made); }
                 for (id, _) in b.made.iter().filter(|(_, folder)| *folder) { w.reveal_in_tree(id); }
                 // The last document, else the last folder.
-                if let Some(id) = b.last.clone().or_else(|| made.last().cloned()).filter(|_| open) { w.open(&id, window, cx); }
+                if let Some(id) = b.last.clone().or_else(|| made.last().cloned()).filter(|_| open) { w.reveal_in_tree(&id); w.open(&id, window, cx); }
                 if let Some(files) = b.too_many {
                     w.show_toast_kind(ToastKind::Error, &crate::localized_format!("共有 {} 个文件，一次最多导入 {} 个", "There are {} files; up to {} can be imported at once", files, IMPORT_FOLDER_LIMIT), cx);
                 } else if b.bad { w.show_toast_kind(ToastKind::Error, crate::settings::text("导入失败，请检查文件格式"), cx); }

@@ -55,7 +55,7 @@ impl Workspace {
         };
         match made {
             Ok(id) => {
-                self.open_created(&id, parent.as_deref(), window, cx);
+                self.open_created(&id, window, cx);
                 if let Some(ed) = &self.editor { { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); } }
             }
             Err(e) => self.status = crate::app::SaveStatus::Failed(crate::localized_format!("新建失败：{}", "Could not create document: {}", crate::settings::diagnostic(&e.to_string()))),
@@ -72,7 +72,7 @@ impl Workspace {
         if !self.save_before(cx, move |w, window, cx| w.create_board(p.clone(), window, cx)) { return; }
         let file_before = self.store.track_file_changes();
         match self.store.create_board_in(crate::settings::text("未命名画板"), &crate::whiteboard::Board::default(), parent.as_deref()) {
-            Ok(id) => self.open_created(&id, parent.as_deref(), window, cx),
+            Ok(id) => self.open_created(&id, window, cx),
             Err(e) => self.status = crate::app::SaveStatus::Failed(crate::localized_format!("新建失败：{}", "Could not create document: {}", crate::settings::diagnostic(&e.to_string()))),
         }
         self.remember_files(file_before, tr("新建画板", "New board"));
@@ -86,19 +86,19 @@ impl Workspace {
         if !self.save_before(cx, move |w, window, cx| w.create_table(p.clone(), window, cx)) { return; }
         let file_before = self.store.track_file_changes();
         match self.store.create_table_in(crate::settings::text("未命名数据库"), &crate::table::blank_base(), parent.as_deref()) {
-            Ok(id) => self.open_created(&id, parent.as_deref(), window, cx),
+            Ok(id) => self.open_created(&id, window, cx),
             Err(e) => self.status = crate::app::SaveStatus::Failed(crate::localized_format!("新建失败：{}", "Could not create document: {}", crate::settings::diagnostic(&e.to_string()))),
         }
         self.remember_files(file_before, tr("新建数据库", "New database"));
         cx.notify();
     }
 
-    fn open_created(&mut self, id: &str, parent: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_created(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.search_open = false;
         self.doc_info = None;
         self.entries.set(self.store.list());
         self.sort();
-        if let Some(p) = parent { self.expanded.insert(p.to_owned()); }
+        self.reveal_in_tree(id);
         self.search.update(cx, |s, cx| s.set_text("", cx));
         self.open(id, window, cx);
     }
@@ -141,8 +141,7 @@ impl Workspace {
         self.row_menu = None;
         self.create_menu = None;
         self.doc_menu = false;
-        self.expanded.insert(id.to_string());
-        self.reveal_in_tree(id);
+        // The sidebar's folders stay as they are (#556); a click on the folder's own row unfolds it (`sidebar_click`).
         window.focus(&self.focus, cx);
         cx.notify();
         true
@@ -235,6 +234,19 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Shuts a row's menu, or the 新建 menu unless it has the keys (its own Esc shuts its submenu
+    /// first): whether one was open.
+    pub(crate) fn close_list_menus(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let create = self.create_menu.is_some() && !self.create_nav.focus.as_ref().is_some_and(|f| f.is_focused(window));
+        // a row's menu with the keys shuts itself on Esc and gives the focus back (`Popover::keyboard`)
+        let row = self.row_menu.is_some() && !crate::design::menu_has_focus(window);
+        if !row && !create { return false; }
+        if row { self.row_menu = None; }
+        if create { self.create_menu = None; }
+        cx.notify();
+        true
+    }
+
     /// The 新建 menu's keys (Radix's DropdownMenu): ↑ ↓ Home End move, ↩ or Space picks, → opens 导入's
     /// submenu, ← and Esc shut it, then Esc (or Tab) the menu.
     fn create_menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -316,10 +328,11 @@ impl Workspace {
             self.crumb_more("folder-crumb-more", hidden, cx)
         });
         let link = |key: String, label: String, target: Option<String>| {
-            div().id(SharedString::from(format!("folder-crumb-{key}"))).no_drag().flex_none().max_w(px(220.)).px(px(4.)).rounded(px(6.))
-                .overflow_hidden().whitespace_nowrap().text_ellipsis().cursor_pointer()
+            // the ring goes round the box, so the clipping is the label's own
+            crate::design::focus::focusable(div().id(SharedString::from(format!("folder-crumb-{key}"))).no_drag().flex_none().max_w(px(220.)).px(px(4.)).rounded(px(6.))
+                .cursor_pointer()
                 .text_color(crate::ui::crumb_ink()).hover(|s| s.text_color(crate::ui::crumb_page()))
-                .child(ui_text(label).optical())
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(label).optical())), 6.)
                 .on_click(cx.listener(move |w, _, window, cx| match &target { Some(t) => w.open(t, window, cx), None => w.show_view(View::Default, cx) }))
         };
         // The path starts at its top-level folder, by that folder's name (W5).
@@ -358,7 +371,10 @@ impl Workspace {
         let grid = self.folder_page.grid && !children.is_empty();
         let body = if children.is_empty() {
             crate::trash::empty_state("illus/empty-list.svg", tr("这个文件夹还是空的", "This folder is empty")).into_any_element()
-        } else if grid { self.render_page_grid(&children, window, cx) } else { self.render_page_list(&children, cx) };
+        } else {
+            let items = if grid { self.render_page_grid(&children, window, cx) } else { self.render_page_list(&children, cx) };
+            self.page_keys(items, children.iter().map(|e| e.id.clone()).collect(), window, cx)
+        };
         div().size_full().flex().flex_col().child(header).when(!grid, |d| d.child(div().h(px(8.)).flex_none())).child(body).into_any_element()
     }
 
@@ -375,6 +391,7 @@ impl Workspace {
         let page = m.from.as_deref() == Some(crate::folder_page::header::TB_MORE);
         vec![deferred(anchored().anchor(m.corner).position(pos).snap_to_window_with_margin(px(8.)).child(crate::design::Popover::new("folder-row-menu").menu().fit(crate::design::room(pos, m.corner)).w(px(crate::design::menu_w::SM))
             .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.row_menu = None; cx.notify(); }))
+            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.row_menu = None; cx.notify(); }))
             .when(page, |d| d.child(row("fr-batch", "batch", crate::settings::text("批量管理"))
                 .on_click(cx.listener(|w, _, _, cx| { w.row_menu = None; w.batch = Some(vec![]); w.batch_top = None; w.folder_page.view_menu = false; cx.notify(); }))))
             .when(create, |d| d
@@ -398,13 +415,13 @@ pub(crate) type Crumb = (String, Option<String>);
 impl Workspace {
     /// A breadcrumb's "…" for the crumbs it folds (shadcn's BreadcrumbEllipsis): a click opens them
     /// as a menu hung from it; hovering shows the path.
-    pub(crate) fn crumb_more(&self, key: &'static str, hidden: Vec<Crumb>, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(crate) fn crumb_more(&self, key: &'static str, hidden: Vec<Crumb>, cx: &mut Context<Self>) -> crate::design::focus::Focusable {
         let path = hidden.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join(" / ");
         let open = self.crumb_menu.is_some();
-        div().id(key).no_drag().relative().flex_none().size(px(20.)).flex().items_center().justify_center().rounded(px(4.)).cursor_pointer()
+        crate::design::focus::focusable(div().id(key).no_drag().relative().flex_none().size(px(20.)).flex().items_center().justify_center().rounded(px(4.)).cursor_pointer()
             .text_color(crate::ui::crumb_ink()).hover(|s| s.text_color(crate::ui::crumb_page())).when(open, |d| d.text_color(crate::ui::crumb_page()))
             .child(self.folder_page.track(key)).child("…")
-            .when(!open, |d| d.tip(&path, None))
+            .when(!open, |d| d.tip(&path, None)), 4.)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
                 // hung from the measured "…", never the pointer
@@ -420,6 +437,7 @@ impl Workspace {
         let (items, pos, corner) = self.crumb_menu.clone()?;
         let menu = crate::design::Popover::new("crumb-menu").menu().fit(crate::design::room(pos, corner)).w(px(crate::design::menu_w::SM))
             .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.crumb_menu = None; cx.notify(); }))
+            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.crumb_menu = None; cx.notify(); }))
             .children(items.into_iter().enumerate().map(|(i, (label, target))| crate::design::MenuItem::new(("crumb-item", i)).label(label)
                 .on_click(cx.listener(move |w, _, window, cx| {
                     w.crumb_menu = None;

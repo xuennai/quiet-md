@@ -1,5 +1,5 @@
 <title>表格、分栏、代码与公式</title>
-<p>要在同样几个维度上对比多项内容，用表格；想把几块相互独立的内容并排摆放，用分栏。代码块支持语法高亮和行号，LaTeX 公式能和正文自然地排在一起。</p>
+<p>要在同样几个维度上对比多项内容，用表格；想把几块相互独立的内容并排摆放，用分栏。代码块支持语法高亮和行号，Mermaid 能把几行文字画成图，LaTeX 公式能和正文自然地排在一起。</p>
 <h1>表格</h1><h2>插入表格</h2><p>在斜杠菜单中选择“表格”，然后在网格里选好行列数，最大 9 × 9。按 <code>⌘ ⌥ A</code> 可以直接插入一个 3 × 3 的表格。从 Markdown、网页或飞书粘贴过来的表格，也会变成可编辑的表格。</p>
 <h2>项目进度一览</h2><p>下面这个示例综合用到了标题行、合并单元格、背景色、对齐方式、任务和列表。</p>
 <table><colgroup><col width="130"/><col width="130"/><col width="150"/><col width="280"/></colgroup><thead><tr><th background-color="light-gray"><p>阶段</p></th><th background-color="light-gray"><p>负责人</p></th><th background-color="light-gray"><p>状态</p></th><th background-color="light-gray"><p>交付内容</p></th></tr></thead><tbody>
@@ -16,11 +16,16 @@
 <table><colgroup><col width="180"/><col width="170"/><col width="170"/><col width="170"/></colgroup><thead><tr><th><p></p></th><th><p>方案 A</p></th><th><p>方案 B</p></th><th><p>方案 C</p></th></tr></thead><tbody>
 <tr><th><p>预算</p></th><td><p>¥12,000</p></td><td background-color="light-green"><p><b>¥8,000</b></p></td><td><p>¥15,000</p></td></tr><tr><th><p>周期</p></th><td><p>6 周</p></td><td background-color="light-green"><p><b>4 周</b></p></td><td><p>8 周</p></td></tr><tr><th><p>风险</p></th><td background-color="light-yellow"><p>中</p></td><td><p>低</p></td><td background-color="light-red"><p>高</p></td></tr><tr><th><p>灵活性</p></th><td><p>较好</p></td><td><p>有限</p></td><td><p>非常好</p></td></tr>
 </tbody></table>
+<h2>表格标题</h2><p>表格上方可以写一行标题。选中表格或把光标放进单元格，上方会出现“输入表格标题”，点一下就能输入。标题里也能写公式：用 <code>$</code> 把 LaTeX 包起来，离开标题后显示成公式，点回去又能看到原文。在标题里按回车进入第一个单元格，按 Esc 选中整个表格。</p>
+<table caption="圆的面积 $S = \pi r^2$"><colgroup><col width="200"/><col width="200"/></colgroup><thead><tr><th><p>半径 <latex>r</latex></p></th><th><p>面积 <latex>S</latex></p></th></tr></thead><tbody>
+<tr><td><p>1</p></td><td><p>3.14</p></td></tr><tr><td><p>2</p></td><td><p>12.57</p></td></tr><tr><td><p>3</p></td><td><p>28.27</p></td></tr>
+</tbody></table>
+<p>没写标题的表格平时不显示标题栏。导出 Markdown 时，标题写在表格上方的一行里。</p>
 <h2>单元格里能放什么</h2><p>单元格里可以放段落、标题、列表、任务、代码和公式。在单元格内按 Enter，会新起一个段落。</p>
 <table><colgroup><col width="345"/><col width="345"/></colgroup><tbody><tr><td><pre lang="bash"><code>git switch -c feature/table&#10;git push -u origin HEAD</code></pre></td><td><p>用代码块整理常用命令，查起来很方便。</p></td></tr><tr><td><p>面积：<latex>S = \pi r^2</latex></p><p>周长：<latex>C = 2\pi r</latex></p></td><td><p>公式可以和文字混排，也可以分成多个段落。</p></td></tr></tbody></table>
 <callout emoji="💡" background-color="light-blue" border-color="blue"><p>粘贴用 <code>|</code> 分隔的 Markdown 表格，会直接生成表格。初始列宽随内容而定：内容短的列保持紧凑，文字多的列会分到更多空间。之后仍可拖动列的边线调整宽度。导出 Markdown 时，表格也会写成这种格式。</p></callout>
 <h1>分栏</h1><p>在斜杠菜单中选择“分栏”，再选择一到五栏。每一栏都是独立的区域，里面可以放其他块。</p>
-<h2>两栏做对比</h2><grid><column width-ratio="0.5"><callout emoji="👍" background-color="light-green" border-color="green"><p><b>做得好的地方</b></p><ul><li>本地文件，离线可用</li><li>文档可以自己备份</li><li>原生的书写界面</li></ul></callout></column><column width-ratio="0.5"><callout emoji="🤔" background-color="light-orange" border-color="orange"><p><b>需要提前考虑的地方</b></p><ul><li>没有内置的多设备同步</li><li>备份需要自己负责</li><li>目前支持 macOS</li></ul></callout></column></grid>
+<h2>两栏做对比</h2><grid><column width-ratio="0.5"><callout emoji="👍" background-color="light-green" border-color="green"><p><b>做得好的地方</b></p><ul><li>本地文件，离线可用</li><li>文档可以自己备份</li><li>原生的书写界面</li></ul></callout></column><column width-ratio="0.5"><callout emoji="🤔" background-color="light-orange" border-color="orange"><p><b>需要提前考虑的地方</b></p><ul><li>没有内置的多设备同步</li><li>备份需要自己负责</li><li>不能多人同时编辑</li></ul></callout></column></grid>
 <h2>三栏梳理流程</h2><grid><column width-ratio="0.3333"><h3>记录</h3><p>按 <code>⌘ ⇧ N</code> 打开一个新的笔记窗口，把想法记下来。</p></column><column width-ratio="0.3333"><h3>整理</h3><p>把相关页面归到一起，置顶最常用的页面和参考资料。</p></column><column width-ratio="0.3334"><h3>回顾</h3><p>用 <code>⌘ J</code> 搜索，顺着反向引用找到相关笔记。</p></column></grid>
 <h2>调整宽度</h2><p>拖动两栏之间的空隙即可。宽度接近等分或简单比例时，会轻轻吸附上去。</p>
 <grid><column width-ratio="0.3"><p><b>项目</b></p><p><b>周期</b></p><p><b>目标</b></p></column><column width-ratio="0.7"><p>Quiet</p><p>2026 年 10 月至 12 月</p><p>一款安静、可靠的书写工具，让笔记始终掌握在你自己手里</p></column></grid>
@@ -75,14 +80,122 @@ ORDER  BY 1;</code></pre>
 <pre lang="bash" caption="备份文档"><code># 给文档打一个带日期的压缩包。
 cd ~/Documents
 tar -czf "Quiet-$(date +%F).tar.gz" "Quiet Notes"</code></pre>
-<h2>Mermaid 图表</h2><p>把代码块的语言设成 Mermaid，Quiet 会把代码画成图：流程图、时序图、类图、状态图、实体关系图、甘特图、饼图、思维导图、用户旅程图、时间线、Git 图、象限图和 XY 图。点一下图就能编辑：光标在代码块里时，代码显示在图的上方，图跟着输入更新。在代码块的工具栏里点“隐藏图表”会一直显示代码，点“显示图表”再变回图。代码写错时，代码块会显示代码和一句简短的说明，指出错在哪里。窗口很窄时，横向的宽流程图会改成从上往下排。<cite type="doc" href="../Markdown 文件/Quiet 里的 Markdown.xml" file-type="docx">Quiet 里的 Markdown</cite> 里有一个 Markdown 文件中的示例。</p>
+<h2>命名与换行</h2><p>点击代码块上方的描述，可以写上文件名或一句说明。长代码行默认横向滚动；如果更想不滚动就能读完，可以在代码块的控件里打开“自动换行”。</p>
+<pre lang="plaintext" caption="错误日志示例" wrap="true"><code>2026-11-01 09:42:17.381 ERROR [save] 磁盘空间不足（No space left on device）。文档尚未保存，请先清理出一些磁盘空间，然后再重新保存这篇文档。</code></pre>
+<h2>复制与折叠</h2><ul><li>点击复制按钮，会复制整个代码块的内容，不带行号。</li><li>代码块很长时，可以点左侧的三角形把它折叠起来。</li><li>是否显示行号由文档主题决定：Craft、飞书和 Obsidian 显示行号，Notion 不显示。</li></ul>
+<h1>Mermaid 图</h1><p>Mermaid 是一种用几行文字描述图的写法。把代码块的语言设成 Mermaid（或者在行首输入 <code>```mermaid</code> 再按空格），Quiet 就会把代码画成图。改图就是改文字：不用拖方框，也不用对齐箭头。</p>
 <pre lang="mermaid"><code>flowchart LR
   A[写作] --&gt; B{写好了？}
   B -- 是 --&gt; C[发布]
   B -- 否 --&gt; D[修改] --&gt; B</code></pre>
-<h2>命名与换行</h2><p>点击代码块上方的描述，可以写上文件名或一句说明。长代码行默认横向滚动；如果更想不滚动就能读完，可以在代码块的控件里打开“自动换行”。</p>
-<pre lang="plaintext" caption="错误日志示例" wrap="true"><code>2026-11-01 09:42:17.381 ERROR [save] 磁盘空间不足（No space left on device）。文档尚未保存，请先清理出一些磁盘空间，然后再重新保存这篇文档。</code></pre>
-<h2>复制与折叠</h2><ul><li>点击复制按钮，会复制整个代码块的内容，不带行号。</li><li>代码块很长时，可以点左侧的三角形把它折叠起来。</li><li>是否显示行号由文档主题决定：Craft、飞书和 Obsidian 显示行号，Notion 不显示。</li></ul>
+<h2>编辑图</h2><ul><li>点一下图就能编辑：光标在代码块里时，代码显示在图的上方，图跟着输入更新。</li><li>在代码块的工具栏里点“隐藏图表”，会一直显示代码；点“显示图表”再变回图。</li><li>代码写错时，代码块会显示代码和一句简短的说明，指出错在第几行第几个字。</li><li>窗口很窄时，横向的宽流程图会改成从上往下排。</li><li>Markdown 文件里的 Mermaid 仍是普通代码块，别的编辑器照样能读，<cite type="doc" href="../Markdown 文件/Quiet 里的 Markdown.xml" file-type="docx">Quiet 里的 Markdown</cite> 里有说明。</li></ul>
+<h2>十三种图</h2><p>代码的第一行决定画哪种图：</p>
+<table><colgroup><col width="230"/><col width="460"/></colgroup><thead><tr><th><p>图</p></th><th><p>第一行</p></th></tr></thead><tbody>
+<tr><td><p>流程图</p></td><td><p><code>flowchart LR</code>（从左到右）或 <code>flowchart TD</code>（从上到下）</p></td></tr>
+<tr><td><p>时序图</p></td><td><p><code>sequenceDiagram</code></p></td></tr>
+<tr><td><p>类图</p></td><td><p><code>classDiagram</code></p></td></tr>
+<tr><td><p>状态图</p></td><td><p><code>stateDiagram-v2</code></p></td></tr>
+<tr><td><p>实体关系图</p></td><td><p><code>erDiagram</code></p></td></tr>
+<tr><td><p>甘特图</p></td><td><p><code>gantt</code></p></td></tr>
+<tr><td><p>饼图</p></td><td><p><code>pie</code></p></td></tr>
+<tr><td><p>思维导图</p></td><td><p><code>mindmap</code></p></td></tr>
+<tr><td><p>用户旅程图</p></td><td><p><code>journey</code></p></td></tr>
+<tr><td><p>时间线</p></td><td><p><code>timeline</code></p></td></tr>
+<tr><td><p>Git 图</p></td><td><p><code>gitGraph</code></p></td></tr>
+<tr><td><p>象限图</p></td><td><p><code>quadrantChart</code></p></td></tr>
+<tr><td><p>XY 图（柱状图和折线图）</p></td><td><p><code>xychart-beta</code>；横轴的中文名称要加英文引号，比如 <code>["周一", "周二"]</code></p></td></tr>
+</tbody></table>
+<p>想画别的图，先复制一个最接近的示例，再改里面的文字。</p>
+<h2>常用的几种</h2><h3>时序图</h3><p>谁和谁之间按什么顺序来回传递消息：</p>
+<pre lang="mermaid"><code>sequenceDiagram
+  participant U as 我
+  participant Q as Quiet
+  U-&gt;&gt;Q: 打开一篇笔记
+  Q--&gt;&gt;U: 显示内容
+  U-&gt;&gt;Q: 输入文字
+  Note over U,Q: 停顿片刻后自动保存</code></pre>
+<h3>甘特图</h3><p>一项计划里每件事从哪天开始、做几天：</p>
+<pre lang="mermaid"><code>gantt
+  title 发布计划
+  dateFormat YYYY-MM-DD
+  section 开发
+  写代码 :a1, 2026-12-01, 5d
+  写指南 :after a1, 3d
+  section 发布
+  发布新版 :2026-12-10, 2d</code></pre>
+<h3>饼图</h3><p>几部分各占多少：</p>
+<pre lang="mermaid"><code>pie title 本周时间
+  "写作" : 45
+  "阅读" : 30
+  "整理" : 25</code></pre>
+<h3>思维导图</h3><p>用缩进表示层级，往右缩进一层就是下一级：</p>
+<pre lang="mermaid"><code>mindmap
+  root((Quiet))
+    写
+      段落
+      表格
+    画
+      画板
+      Mermaid 图</code></pre>
+<h2 folded="true">其余八种的示例</h2><h3>类图</h3>
+<pre lang="mermaid"><code>classDiagram
+  class Note {
+    +String title
+    +save() void
+  }
+  Note &lt;|-- Page
+  Note &lt;|-- Board</code></pre>
+<h3>状态图</h3>
+<pre lang="mermaid"><code>stateDiagram-v2
+  [*] --&gt; 草稿
+  草稿 --&gt; 审阅 : 分享
+  审阅 --&gt; 草稿 : 修改
+  审阅 --&gt; [*] : 发布</code></pre>
+<h3>实体关系图</h3>
+<pre lang="mermaid"><code>erDiagram
+  FOLDER ||--o{ PAGE : contains
+  PAGE {
+    string title
+    date modified
+  }</code></pre>
+<h3>用户旅程图</h3>
+<pre lang="mermaid"><code>journey
+  title 写一篇笔记
+  section 开始
+    打开应用: 5: 我
+    找到文件夹: 3: 我
+  section 写作
+    输入文字: 5: 我</code></pre>
+<h3>时间线</h3>
+<pre lang="mermaid"><code>timeline
+  title 我的一年
+  春 : 开始写日记
+  夏 : 整理旅行笔记 : 画行程图
+  秋 : 写读书笔记</code></pre>
+<h3>Git 图</h3>
+<pre lang="mermaid"><code>gitGraph
+  commit
+  branch draft
+  commit
+  commit
+  checkout main
+  merge draft
+  commit</code></pre>
+<h3>象限图</h3>
+<pre lang="mermaid"><code>quadrantChart
+  title 先做哪件事
+  x-axis 省力 --&gt; 费力
+  y-axis 价值低 --&gt; 价值高
+  列提纲: [0.3, 0.8]
+  重写一遍: [0.8, 0.7]
+  改错字: [0.2, 0.3]</code></pre>
+<h3>XY 图</h3>
+<pre lang="mermaid"><code>xychart-beta
+  title "每天写的字数"
+  x-axis ["周一", "周二", "周三", "周四", "周五"]
+  y-axis "字数" 0 --&gt; 2000
+  bar [800, 1200, 600, 1500, 1800]
+  line [700, 1000, 900, 1300, 1600]</code></pre>
 <h1>公式</h1><h2>插入公式</h2><p>在两个美元符号之间输入 LaTeX：输入 <code>$a^2+b^2=c^2$</code>，敲下结尾的美元符号时，它就会变成 <latex>a^2+b^2=c^2</latex>。用两个美元符号作为分隔符也可以。</p><p>也可以在斜杠菜单中选择“公式”。按 Esc 结束编辑。点击已有的公式可以再次编辑；输入有误时会被标出来，但不会破坏文档。</p>
 <h2>常用写法</h2><table><colgroup><col width="300"/><col width="390"/></colgroup><thead><tr><th><p>效果</p></th><th><p>LaTeX</p></th></tr></thead><tbody>
 <tr><td><p><latex>\frac{a}{b} + \sqrt{x}</latex></p></td><td><p><code>\frac{a}{b} + \sqrt{x}</code></p></td></tr><tr><td><p><latex>x_1, x_2, \ldots, x_n</latex></p></td><td><p><code>x_1, x_2, \ldots, x_n</code></p></td></tr><tr><td><p><latex>\sum_{i=1}^{n} i = \frac{n(n+1)}{2}</latex></p></td><td><p><code>\sum_{i=1}^{n} i = \frac{n(n+1)}{2}</code></p></td></tr><tr><td><p><latex>\int_0^1 x^2 \, dx = \frac{1}{3}</latex></p></td><td><p><code>\int_0^1 x^2 \, dx = \frac{1}{3}</code></p></td></tr><tr><td><p><latex>\lim_{x \to 0} \frac{\sin x}{x} = 1</latex></p></td><td><p><code>\lim_{x \to 0} \frac{\sin x}{x} = 1</code></p></td></tr><tr><td><p><latex>\alpha, \beta, \gamma, \Delta, \Omega</latex></p></td><td><p><code>\alpha, \beta, \gamma, \Delta, \Omega</code></p></td></tr><tr><td><p><latex>A = \begin{pmatrix} 1 &amp; 2 \\ 3 &amp; 4 \end{pmatrix}</latex></p></td><td><p><code>\begin{pmatrix} 1 &amp; 2 \\ 3 &amp; 4 \end{pmatrix}</code></p></td></tr><tr><td><p><latex>f(x) = \begin{cases} x &amp; x \ge 0 \\ -x &amp; x &lt; 0 \end{cases}</latex></p></td><td><p><code>\begin{cases} x &amp; x \ge 0 \\ -x &amp; x &lt; 0 \end{cases}</code></p></td></tr>

@@ -1204,7 +1204,9 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
             for k in rest.split_whitespace() {
                 match crate::shortcuts::parse_key(k) {
                     Ok(ks) => {
-                        let handled = window.dispatch_keystroke(ks, cx);
+                        let handled = window.dispatch_keystroke(ks.clone(), cx);
+                        // and let it go, as a keyboard does: a focused button clicks on the key's release (GPUI's)
+                        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: ks }), cx);
                         if std::env::var_os("FDL_TRACE").is_some() {
                             eprintln!("devtools: key {k} handled={handled} focused={:?}", window.focused(cx).is_some());
                         }

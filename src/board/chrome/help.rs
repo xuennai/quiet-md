@@ -120,10 +120,11 @@ fn island_rows(caption: &'static str, rows: Vec<Row>) -> Div {
     div().flex().flex_col().gap(px(g.label_gap)).child(div().text_color(design::color::muted_foreground()).child(caption)).child(list)
 }
 
-/// The scrim over the board and the dialog in it; a press outside closes it.
-fn modal(id: &'static str, dialog: Dialog, on_close: impl Fn(&mut BoardView, &mut Context<BoardView>) + 'static, cx: &mut Context<BoardView>) -> impl IntoElement {
+/// The scrim over the board and the dialog in it; a press outside closes a dialog but not an
+/// alert (`outside`: Radix's AlertDialog closes by its buttons and Esc only).
+fn modal(id: &'static str, dialog: Dialog, outside: bool, on_close: impl Fn(&mut BoardView, &mut Context<BoardView>) + 'static, cx: &mut Context<BoardView>) -> impl IntoElement {
     deferred(design::scrim().id((id, 1usize)).occlude().p(px(40.))
-        .on_mouse_down(MouseButton::Left, cx.listener(move |me, _, _, cx| on_close(me, cx)))
+        .on_mouse_down(MouseButton::Left, cx.listener(move |me, _, _, cx| { if outside { on_close(me, cx) } else { cx.stop_propagation() } }))
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(dialog.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_scroll(|_, _, cx| cx.stop_propagation()))).with_priority(5)
@@ -144,7 +145,7 @@ pub(crate) fn render(window: &mut Window, cx: &mut Context<BoardView>) -> impl I
         .child(design::scroll::bar("board-help", &handle, 0.)), "board-help", 0.);
     let dialog = Dialog::new("board-help-dialog").title(tr("帮助", "Help")).description(tr("快捷键列表", "Keyboard shortcuts"))
         .closable(cx.listener(|me, _, _, cx| me.set_help_open(false, cx))).w(px(960.)).max_w_full().max_h_full().child(body);
-    modal("board-help-dialog", dialog, |me, cx| me.set_help_open(false, cx), cx)
+    modal("board-help-dialog", dialog, true, |me, cx| me.set_help_open(false, cx), cx)
 }
 
 /// `ConfirmDialog` for `actionClearCanvas`: the question, then Cancel and
@@ -154,5 +155,5 @@ pub(crate) fn clear_canvas(_window: &mut Window, cx: &mut Context<BoardView>) ->
         .child(Button::outline("board-clear-cancel").label(tr("取消", "Cancel")).on_click(cx.listener(|_, _, _, cx| set_pop(None, cx))))
         .child(Button::destructive("board-clear-confirm").label(tr("确定", "Confirm")).on_click(cx.listener(|me, _, window, cx| { set_pop(None, cx); me.run(BoardAction::ClearCanvas, window, cx) })));
     let dialog = Dialog::alert("board-clear-dialog").title(tr("清除画布", "Clear canvas")).description(tr("这将会清除整个画布。您是否要继续?", "This will clear the whole canvas. Are you sure?")).footer(footer);
-    modal("board-clear-dialog", dialog, |_, cx| set_pop(None, cx), cx)
+    modal("board-clear-dialog", dialog, false, |_, cx| set_pop(None, cx), cx)
 }

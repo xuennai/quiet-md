@@ -23,7 +23,7 @@ use web_time::Instant;
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 const SAVE_MAX_DELAY: Duration = Duration::from_secs(2);
 
-actions!(workspace, [NewDoc, OpenFile, OpenFolder, ImportDoc, ImportFolder, ImportFromApps, ToggleSidebar, FocusSearch, FindInDoc, ReplaceInDoc, OpenSettings, OpenAbout, CheckForUpdates, CloseWindow, Quit,
+actions!(workspace, [NewDoc, OpenFile, OpenFolder, ImportDoc, ImportFolder, ImportFromApps, ToggleSidebar, RevealInSidebar, FocusSearch, FindInDoc, ReplaceInDoc, OpenSettings, OpenAbout, CheckForUpdates, CloseWindow, Quit,
     HideApp, HideOthers, ShowAll, Minimize, Zoom, ToggleFullScreen, ToggleDarkMode]);
 // A confirmation dialog's keys, in its own key context: ↩ is the action button, Esc 取消.
 actions!(confirm, [ConfirmOk, ConfirmCancel]);
@@ -176,6 +176,9 @@ fn menu_bar(markdown: bool) -> Vec<Menu> {
                 MenuItem::action(tr("实际大小", "Actual Size"), crate::zoom::ResetTextZoom),
                 MenuItem::separator(),
                 MenuItem::action(tr("切换深色 / 浅色", "Toggle Dark Mode"), ToggleDarkMode),
+                MenuItem::separator(),
+                // Opening a page leaves the sidebar's folders as they are (#556); this unfolds them to it.
+                MenuItem::action(tr("在侧栏中显示", "Reveal in Sidebar"), RevealInSidebar),
             ],
             disabled: false,
         },
@@ -207,6 +210,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-w", CloseWindow, None),
         KeyBinding::new("cmd-alt-b", ToggleSidebar, None),
         KeyBinding::new("cmd-\\", ToggleSidebar, None),
+        KeyBinding::new("cmd-shift-b", RevealInSidebar, None),
         KeyBinding::new("cmd-j", FocusSearch, None),
         KeyBinding::new("cmd-f", FindInDoc, None),
         KeyBinding::new("cmd-shift-h", ReplaceInDoc, None),
@@ -501,6 +505,13 @@ pub struct Workspace {
     pub confirm_return: Option<Option<WeakFocusHandle>>,
     /// The keyboard while 导出 Markdown or 文档信息 dialog (the confirmation has its own, `confirm_focus`) is open.
     pub dialog_focus: crate::design::DialogFocus,
+    /// The sidebar, the header and the page, for F6 and Esc (`regions.rs`).
+    pub(crate) parts: crate::regions::Parts,
+    /// The sidebar tree's keyboard cursor (`tree_keys`), and the row its ring is on this frame.
+    pub(crate) tree_cursor: Option<String>,
+    pub(crate) tree_lit: Option<String>,
+    /// A folder page's items from the keyboard (`page_keys`).
+    pub(crate) page_nav: crate::page_keys::PageNav,
     pub view: View,
     pub folder_page: crate::folder_page::FolderPage,
     pub settings_scroll: ScrollHandle,
@@ -516,6 +527,10 @@ pub struct Workspace {
     pub folded_tops: std::collections::HashSet<String>,
     /// Expanded pages of the 我的文档 tree.
     pub expanded: HashSet<String>,
+    /// The folded folder the sidebar marks for an open page hidden in it (`here_row`), worked out
+    /// once a frame, and what it was worked out from.
+    pub(crate) sidebar_here: Option<String>,
+    pub(crate) here_from: Option<(View, Option<String>, Option<String>, u64, HashSet<String>)>,
     /// Where a drag from the Finder would land in the sidebar.
     pub sidebar_drop: Option<crate::sidebar_drop::SidebarDropAt>,
     pub move_dlg: Option<crate::tree::MoveDialog>,
@@ -626,6 +641,12 @@ impl Workspace {
             cx.subscribe(&quick_path_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.clone(); w.set_pref(|p| p.quick_note_path = t, cx); }),
             cx.subscribe(&quick_name_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.clone(); w.set_pref(|p| p.quick_note_name = t, cx); }),
             cx.observe_window_bounds(window, |this, window, cx| crate::quick_note::remember(window, this.frame, cx)),
+            // What had the keys is gone (a menu closed under them): back to whoever had them before it,
+            // else the nearest thing around it, else the window's own keys (`sidebar_keys`).
+            cx.on_focus_lost(window, |this, window, cx| if !crate::design::focus::restore(window, cx) {
+                let f = window.focus_lost_restore_target(cx).unwrap_or_else(|| this.focus.clone());
+                window.focus(&f, cx);
+            }),
             // The system switched between light and dark (or the app's own look changed).
             cx.observe_window_appearance(window, |this, _, cx| if crate::settings::sync_dark(cx) { crate::settings::refresh_all(this, cx); }),
             cx.observe_window_activation(window, |this, window, cx| {
@@ -837,6 +858,10 @@ impl Workspace {
             confirm_focus: cx.focus_handle(),
             confirm_return: None,
             dialog_focus: crate::design::DialogFocus::new(cx),
+            parts: crate::regions::Parts::new(cx),
+            tree_cursor: None,
+            tree_lit: None,
+            page_nav: crate::page_keys::PageNav::new(cx),
             view: View::Doc,
             folder_page: Default::default(),
             settings_scroll: ScrollHandle::new(),
@@ -851,6 +876,8 @@ impl Workspace {
             folded: [false; 3],
             folded_tops: Default::default(),
             expanded: HashSet::new(),
+            sidebar_here: None,
+            here_from: None,
             sidebar_drop: None,
             move_dlg: None,
             export_md: None,
@@ -874,7 +901,7 @@ impl Workspace {
         // site's live demo always starts on the default folder, so visitors see the whole
         // notebook first.
         match document {
-            Some(id) => ws.open(&id, window, cx),
+            Some(id) => { ws.reveal_in_tree(&id); ws.open(&id, window, cx); }
             None if quick => ws.new_quick_note(window, cx),
             // Still listing: the default page (under the loading layer) until it is done; the
             // window's keys work meanwhile (⌘N and search say it is still loading).
@@ -897,7 +924,8 @@ impl Workspace {
             .or_else(|| self.default_folder().and_then(|row| self.level_entries(Some(&row)).iter().find(|e| e.meta.folder.is_none()).map(|e| e.id.clone())))
             .or_else(|| self.entries.iter().find(|e| e.meta.folder.is_none()).map(|e| e.id.clone()));
         match id {
-            Some(id) => self.open(&id, window, cx),
+            // The tree isn't kept between launches: the window starts with the way to its page unfolded.
+            Some(id) => { self.reveal_in_tree(&id); self.open(&id, window, cx); }
             None => self.view = View::Default,
         }
     }
@@ -1027,9 +1055,9 @@ impl Workspace {
 
     /// The keys are on the sidebar or a folder's page (the window itself), not in a page or a field.
     /// Under a confirmation (删除), where they were before it.
-    pub(crate) fn sidebar_keys(&self, window: &Window) -> bool {
+    pub(crate) fn sidebar_keys(&self, window: &Window, cx: &App) -> bool {
         self.focus.is_focused(window)
-            || (self.confirm_focus.is_focused(window) && matches!(&self.confirm_return, Some(Some(f)) if f.upgrade().is_some_and(|f| f == self.focus)))
+            || (self.confirm_focus.contains_focused(window, cx) && matches!(&self.confirm_return, Some(Some(f)) if f.upgrade().is_some_and(|f| f == self.focus)))
     }
 
     /// Shows 正在从 iCloud 下载, reads `path` in the background (the system
@@ -1271,7 +1299,7 @@ impl Workspace {
         if let Some(e) = self.editor.clone() { e.update(cx, |e, cx| e.adopt_remote(cx)); }
         crate::quick_note::used(id, cx);
         self.nav.visit(id);
-        self.reveal_in_tree(id);
+        // The sidebar's folders stay as they are (#556): a hidden page marks its folded folder (`here_row`).
         self.sync_sub_pages(cx);
         self.status = SaveStatus::Idle;
         self.row_menu = None;
@@ -1396,7 +1424,7 @@ impl Workspace {
                 None => if let Some(w) = self.store.top_writer(&key) { writers.push((key, w, vec![g])); },
             }
         }
-        let keys = self.sidebar_keys(window);
+        let keys = self.sidebar_keys(window, cx);
         let task = cx.background_executor().spawn(async move {
             let (mut done, mut listed) = (DeletedDocs { deleted: vec![], errors: vec![], changes: vec![] }, vec![]);
             for (key, mut writer, groups) in writers {
@@ -2091,13 +2119,13 @@ impl Workspace {
         // A path starts at its top-level folder.
         if self.current.is_some() {
             let target = top_target.clone();
-            crumbs.push(div().id("crumb-library").no_drag().flex_none().px(px(4.)).rounded(px(4.))
+            crumbs.push(crate::design::focus::focusable(div().id("crumb-library").no_drag().flex_none().px(px(4.)).rounded(px(4.))
                 .whitespace_nowrap().text_color(crate::ui::crumb_ink())
                 .when(!local, |d| d.cursor_pointer().hover(|s| s.text_color(crate::ui::crumb_page())).on_click(cx.listener(move |w, _, window, cx| match &target {
                     Some(t) => w.open(t, window, cx),
                     None => w.show_view(View::Default, cx),
                 })))
-                .child(ui_text(start.to_string()).optical())
+                .child(ui_text(start.to_string()).optical()), 4.).disabled(local)
                 .into_any_element());
             crumbs.push(sep());
         }
@@ -2112,7 +2140,7 @@ impl Workspace {
             }
             let id = id.clone();
             crumbs.push(
-                div()
+                crate::design::focus::focusable(div()
                     .id(SharedString::from(format!("crumb-{id}")))
                     .no_drag()
                     .min_w(px(28.))
@@ -2127,7 +2155,7 @@ impl Workspace {
                     .when_some(em.clone(), |d, em| {
                         d.child(div().size(px(20.)).mr(px(4.)).flex_none().flex().items_center().justify_center().text_size(px(16.)).child(em))
                     })
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(name.clone()).optical()))
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(name.clone()).optical())), 4.)
                     .on_click(cx.listener(move |w, _, window, cx| w.open(&id, window, cx)))
                     .into_any_element(),
             );
@@ -2135,9 +2163,9 @@ impl Workspace {
         }
         if board_block {
             crumbs.push(
-                div().id("crumb-board-doc").no_drag().min_w(px(28.)).max_w(px(200.)).px(px(4.)).flex().items_center().rounded(px(4.)).cursor_pointer()
+                crate::design::focus::focusable(div().id("crumb-board-doc").no_drag().min_w(px(28.)).max_w(px(200.)).px(px(4.)).flex().items_center().rounded(px(4.)).cursor_pointer()
                     .text_color(crate::ui::crumb_ink()).hover(|s| s.text_color(crate::ui::crumb_page()))
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title.clone()).optical()))
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title.clone()).optical())), 4.)
                     .on_click(cx.listener(|w, _, window, cx| if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.close_open_board(window, cx)) }))
                     .into_any_element(),
             );
@@ -2146,9 +2174,9 @@ impl Workspace {
         }
         if table_block {
             crumbs.push(
-                div().id("crumb-table-doc").no_drag().min_w(px(28.)).max_w(px(200.)).px(px(4.)).flex().items_center().rounded(px(4.)).cursor_pointer()
+                crate::design::focus::focusable(div().id("crumb-table-doc").no_drag().min_w(px(28.)).max_w(px(200.)).px(px(4.)).flex().items_center().rounded(px(4.)).cursor_pointer()
                     .text_color(crate::ui::crumb_ink()).hover(|s| s.text_color(crate::ui::crumb_page()))
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title.clone()).optical()))
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title.clone()).optical())), 4.)
                     .on_click(cx.listener(|w, _, window, cx| if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.close_open_table(window, cx)) }))
                     .into_any_element(),
             );
@@ -2199,7 +2227,10 @@ impl Workspace {
                     .gap(px(12.))
                     .child(
                         div()
-                            .h(px(20.))
+                            // the clip leaves room for a crumb's focus ring, in where it stood
+                            .h(px(20. + 2. * crate::design::focus::RING_W))
+                            .m(px(-crate::design::focus::RING_W))
+                            .p(px(crate::design::focus::RING_W))
                             .min_w_0()
                             .overflow_hidden()
                             .flex()
@@ -2273,7 +2304,13 @@ impl Workspace {
                                     w.doc_menu = !doc_open;
                                     w.doc_sub = None;
                                     cx.notify();
-                                })),
+                                }))
+                                // ↩ or space with the keyboard on it (Tab): the menu opens with its first row focused
+                                .on_click(crate::design::focus::keyboard_click(cx.listener(move |w, _, _, cx| {
+                                    w.doc_menu = !doc_open;
+                                    w.doc_sub = None;
+                                    cx.notify();
+                                }))),
                         )
                     }).into_any_element()
             )
@@ -2380,7 +2417,7 @@ impl Render for Workspace {
                 .h_full()
                 .flex()
                 .flex_col()
-                .child(if self.focus_mode.on() { self.focus_bar(cx) } else { self.top_bar(f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. }, cx).into_any_element() })
+                .child(if self.focus_mode.on() { self.focus_bar(cx) } else { crate::regions::part(div().flex_none(), &self.parts.header, &self.focus).child(self.top_bar(f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. }, cx)).into_any_element() })
                 .children(self.render_history_banner(cx))
                 .children(self.render_source_banner(cx))
                 .child(
@@ -2432,13 +2469,13 @@ impl Render for Workspace {
             crate::loading::note_layer(load, cover, crate::loading::t(cx), counts)
                 .on_drop(cx.listener(|w, paths: &ExternalPaths, window, cx| w.file_drop_paths(paths.paths().to_vec(), window, cx)))
         });
-        let note = div().id("note").relative().flex_1().min_w_0().h_full().pt(px(inset_top)).flex().bg(page).shadow(crate::design::shadow::plane()).child(main)
+        let note = crate::regions::part(div().id("note"), &self.parts.page, &self.focus).relative().flex_1().min_w_0().h_full().pt(px(inset_top)).flex().bg(page).shadow(crate::design::shadow::plane()).child(main)
             // A click on the page, the keys on the sidebar and nothing in the page taking them itself (its
             // margins, the backlinks): the page has them again, its caret where it was (VS Code's editor
             // group, clicked after the Explorer).
             .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| {
                 let active_ed = w.source_view.as_ref().map(|sv| &sv.editor).or(w.editor.as_ref());
-                if w.view == View::Doc && w.sidebar_keys(window) && let Some(ed) = active_ed { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
+                if w.view == View::Doc && w.sidebar_keys(window, cx) && let Some(ed) = active_ed { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
             }))
             // Files from the Finder dropped on a folder's page are imported there.
             .when(matches!(self.view, View::Default | View::Folder), |d| d
@@ -2447,9 +2484,10 @@ impl Render for Workspace {
             .children(file_drop)
             .children(load_layer)
             .children(history);
-        div()
+        // Tab / ⇧Tab walk the window's controls; a key shows the focused one's ring, a click hides it
+        crate::design::focus::root(div()
             .id("workspace")
-            .key_context("Workspace")
+            .key_context("Workspace"))
             .capture_action(cx.listener(|w, _: &crate::editor::keymap::Undo, window, cx| w.capture_file_history(false, window, cx)))
             .capture_action(cx.listener(|w, _: &crate::editor::keymap::Redo, window, cx| w.capture_file_history(true, window, cx)))
             .track_focus(&self.focus)
@@ -2488,12 +2526,15 @@ impl Render for Workspace {
             .on_action(cx.listener(|w, _: &ImportFolder, window, cx| w.open_import_folder(window, cx)))
             .on_action(cx.listener(|w, _: &ImportFromApps, window, cx| w.open_import_apps(None, window, cx)))
             .on_action(cx.listener(|w, _: &crate::focus::ToggleFocus, window, cx| w.toggle_focus(window, cx)))
+            .on_action(cx.listener(|w, _: &crate::regions::FocusNextPart, window, cx| w.focus_part(true, window, cx)))
+            .on_action(cx.listener(|w, _: &crate::regions::FocusPrevPart, window, cx| w.focus_part(false, window, cx)))
             .on_action(cx.listener(|w, _: &ToggleSidebar, window, cx| {
                 // 专注模式 has no sidebar: asking for it leaves, with the sidebar shown
                 if w.focus_mode.on() { w.leave_focus(window, cx); w.set_sidebar(true, cx); return; }
                 let open = !w.sidebar_open;
                 w.set_sidebar(open, cx);
             }))
+            .on_action(cx.listener(|w, _: &RevealInSidebar, window, cx| w.reveal_current(window, cx)))
             .on_action(cx.listener(|w, _: &FindInDoc, window, cx| w.find_in_doc(false, window, cx)))
             .on_action(cx.listener(|w, _: &ReplaceInDoc, window, cx| {
                 let replace = !w.reading();
@@ -2516,12 +2557,24 @@ impl Render for Workspace {
                 // The theme dropdown: ↑ ↓ preview, ↩ applies, Esc closes it (not 设置).
                 if (w.theme_menu.is_some() && w.theme_menu_key(&ev.keystroke.key, cx)) || (w.lang_menu.is_some() && w.lang_menu_key(&ev.keystroke.key, cx))
                     || (w.pref_menu.is_some() && w.pref_menu_key(&ev.keystroke.key, cx)) {
+                    // ↩ picked a row: its release doesn't click the focused trigger open again
+                    crate::design::focus::eat_key_up();
+                    cx.stop_propagation();
+                    return;
+                }
+                // the keys on the sidebar: its tree's cursor (`tree_keys`)
+                if w.view != View::Settings && w.focus.is_focused(window) && w.tree_key(&ev.keystroke, window, cx) {
                     cx.stop_propagation();
                     return;
                 }
                 // Esc leaves 设置 (unless its filter field has the caret).
                 if ev.keystroke.key == "escape" && w.view == View::Settings && !w.settings_filter.read(cx).is_focused(window) {
                     w.close_settings(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                // Esc in the sidebar or the header (nothing there took it): back to the document
+                if ev.keystroke.key == "escape" && !w.doc_menu && !w.mode_menu && w.doc_info.is_none() && w.history.is_none() && w.escape_to_page(window, cx) {
                     cx.stop_propagation();
                     return;
                 }
@@ -2540,7 +2593,9 @@ impl Render for Workspace {
             // own action, which runs before any key listener, and spends it selecting the block: take
             // the action on its way down while a menu is open (a switch row keeps the menu open, so
             // Esc is how it goes).
-            .capture_action(cx.listener(|w, _: &crate::editor::keymap::Escape, _, cx| {
+            .capture_action(cx.listener(|w, _: &crate::editor::keymap::Escape, window, cx| {
+                // a row's menu (sidebar, folder page, right-click) or the 新建 menu: Esc shuts it first
+                if w.close_list_menus(window, cx) { cx.stop_propagation(); return; }
                 if w.doc_menu || w.mode_menu {
                     w.mode_menu = false;
                     w.doc_menu = false;
@@ -2587,14 +2642,15 @@ impl Render for Workspace {
                 if ev.keystroke.key == "escape" && w.focus_mode.on() && !w.search_open && !w.editor.as_ref().is_some_and(|e| e.read(cx).focus.is_focused(window)) {
                     w.leave_focus(window, cx); cx.stop_propagation(); return;
                 }
+                // Esc shuts a row's menu or the 新建 menu (Radix's DropdownMenu), in 批量操作 or not
+                if ev.keystroke.key == "escape" && !w.search_open && w.rename.is_none() && w.close_list_menus(window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if ev.keystroke.key != "escape" || w.batch.is_none() || w.search_open || w.rename.is_some() {
                     return;
                 }
-                if w.row_menu.is_some() {
-                    w.row_menu = None;
-                } else {
-                    w.batch = None;
-                }
+                w.batch = None;
                 cx.stop_propagation();
                 cx.notify();
             }))
@@ -2602,7 +2658,7 @@ impl Render for Workspace {
                 if w.search_open { w.close_search(window, cx); } else { w.open_search(window, cx); }
                 cx.stop_propagation();
             }))
-            .children(sidebar.map(|s| if inset_top + inset_bottom > 0. { div().flex_none().h_full().pt(px(inset_top)).pb(px(if keyboard > 0. { 0. } else { inset_bottom })).child(s).into_any_element() } else { s }))
+            .children(sidebar.map(|s| crate::regions::part(div().flex_none().h_full(), &self.parts.sidebar, &self.focus).when(inset_top + inset_bottom > 0., |d| d.pt(px(inset_top)).pb(px(if keyboard > 0. { 0. } else { inset_bottom }))).child(s)))
             .child(note)
             .children(resize)
             // 专注模式: the caption buttons come and go with the top strip

@@ -1,5 +1,5 @@
 <title>Tables, columns, code and equations</title>
-<p>Use a table to compare several things across the same dimensions, and columns to put independent ideas side by side. Code blocks keep scripts readable with syntax highlighting and line numbers, and LaTeX equations sit naturally alongside your writing.</p>
+<p>Use a table to compare several things across the same dimensions, and columns to put independent ideas side by side. Code blocks keep scripts readable with syntax highlighting and line numbers, Mermaid turns a few lines of text into a diagram, and LaTeX equations sit naturally alongside your writing.</p>
 <h1>Tables</h1><h2>Insert a table</h2><p>Choose Table from the slash menu and select a size in the grid, up to 9 × 9. Press <code>⌘ ⌥ A</code> to insert a 3 × 3 table directly. Tables pasted from Markdown, web pages or Feishu become editable tables too.</p>
 <h2>A project at a glance</h2><p>This example combines header cells, a merged row, backgrounds, alignment, tasks and lists.</p>
 <table><colgroup><col width="130"/><col width="130"/><col width="150"/><col width="280"/></colgroup><thead><tr><th background-color="light-gray"><p>Stage</p></th><th background-color="light-gray"><p>Owner</p></th><th background-color="light-gray"><p>Status</p></th><th background-color="light-gray"><p>Deliverables</p></th></tr></thead><tbody>
@@ -16,11 +16,16 @@
 <table><colgroup><col width="180"/><col width="170"/><col width="170"/><col width="170"/></colgroup><thead><tr><th><p></p></th><th><p>Option A</p></th><th><p>Option B</p></th><th><p>Option C</p></th></tr></thead><tbody>
 <tr><th><p>Budget</p></th><td><p>$12,000</p></td><td background-color="light-green"><p><b>$8,000</b></p></td><td><p>$15,000</p></td></tr><tr><th><p>Timeline</p></th><td><p>6 weeks</p></td><td background-color="light-green"><p><b>4 weeks</b></p></td><td><p>8 weeks</p></td></tr><tr><th><p>Risk</p></th><td background-color="light-yellow"><p>Medium</p></td><td><p>Low</p></td><td background-color="light-red"><p>High</p></td></tr><tr><th><p>Flexibility</p></th><td><p>Good</p></td><td><p>Limited</p></td><td><p>Excellent</p></td></tr>
 </tbody></table>
+<h2>Table captions</h2><p>A table can have a one-line caption above it. Select the table or put the cursor in a cell and “Table caption” appears above it; click it to type. A caption can hold equations too: wrap LaTeX in <code>$</code>, and it shows as an equation once you leave the caption, with the source back when you click it again. Enter in the caption moves into the first cell; Esc selects the whole table.</p>
+<table caption="Area of a circle $S = \pi r^2$"><colgroup><col width="200"/><col width="200"/></colgroup><thead><tr><th><p>Radius <latex>r</latex></p></th><th><p>Area <latex>S</latex></p></th></tr></thead><tbody>
+<tr><td><p>1</p></td><td><p>3.14</p></td></tr><tr><td><p>2</p></td><td><p>12.57</p></td></tr><tr><td><p>3</p></td><td><p>28.27</p></td></tr>
+</tbody></table>
+<p>A table without a caption shows no caption line until you select it. Markdown export writes the caption on a line above the table.</p>
 <h2>Inside a cell</h2><p>Cells can hold paragraphs, headings, lists, tasks, code and equations. Press Enter to add another paragraph within a cell.</p>
 <table><colgroup><col width="345"/><col width="345"/></colgroup><tbody><tr><td><pre lang="bash"><code>git switch -c feature/table&#10;git push -u origin HEAD</code></pre></td><td><p>Code blocks make useful command references.</p></td></tr><tr><td><p>Area: <latex>S = \pi r^2</latex></p><p>Circumference: <latex>C = 2\pi r</latex></p></td><td><p>Mix equations with text and multiple paragraphs.</p></td></tr></tbody></table>
 <callout emoji="💡" background-color="light-blue" border-color="blue"><p>Paste a Markdown table made with <code>|</code> separators to create a table. Initial column widths follow the content: short columns stay compact and longer text gets more room. You can still drag column boundaries to resize them. Markdown export writes tables in that format too.</p></callout>
 <h1>Columns</h1><p>Choose Columns from the slash menu, then choose one to five columns. Each column is an independent area that can contain other blocks.</p>
-<h2>Two columns for a comparison</h2><grid><column width-ratio="0.5"><callout emoji="👍" background-color="light-green" border-color="green"><p><b>What works well</b></p><ul><li>Local files, available offline</li><li>Documents you can back up yourself</li><li>A native writing interface</li></ul></callout></column><column width-ratio="0.5"><callout emoji="🤔" background-color="light-orange" border-color="orange"><p><b>Things to plan for</b></p><ul><li>No built-in cross-device sync</li><li>You are responsible for backups</li><li>Currently available on macOS</li></ul></callout></column></grid>
+<h2>Two columns for a comparison</h2><grid><column width-ratio="0.5"><callout emoji="👍" background-color="light-green" border-color="green"><p><b>What works well</b></p><ul><li>Local files, available offline</li><li>Documents you can back up yourself</li><li>A native writing interface</li></ul></callout></column><column width-ratio="0.5"><callout emoji="🤔" background-color="light-orange" border-color="orange"><p><b>Things to plan for</b></p><ul><li>No built-in cross-device sync</li><li>You are responsible for backups</li><li>No editing together in real time</li></ul></callout></column></grid>
 <h2>Three columns for a workflow</h2><grid><column width-ratio="0.3333"><h3>Capture</h3><p>Press <code>⌘ ⇧ N</code> for a new note window and write down the idea.</p></column><column width-ratio="0.3333"><h3>Organize</h3><p>Group related pages and pin the essentials and useful references.</p></column><column width-ratio="0.3334"><h3>Return</h3><p>Search with <code>⌘ J</code> and follow backlinks to connected notes.</p></column></grid>
 <h2>Adjust the widths</h2><p>Drag the gap between columns. Widths gently snap near equal splits and simple proportions.</p>
 <grid><column width-ratio="0.3"><p><b>Project</b></p><p><b>Timeline</b></p><p><b>Goal</b></p></column><column width-ratio="0.7"><p>Quiet</p><p>October–December 2026</p><p>A calm, reliable writing tool that keeps your notes in your hands</p></column></grid>
@@ -75,14 +80,122 @@ ORDER  BY 1;</code></pre>
 <pre lang="bash" caption="Back up your documents"><code># Create a dated archive of your documents.
 cd ~/Documents
 tar -czf "Quiet-$(date +%F).tar.gz" "Quiet Notes"</code></pre>
-<h2>Mermaid diagrams</h2><p>Set a code block's language to Mermaid and Quiet draws the code as a diagram: flowcharts, sequence, class, state and entity relationship diagrams, Gantt charts, pie charts, mind maps, user journeys, timelines, Git graphs, quadrant charts and XY charts. Click the diagram to edit it: while the cursor is in the block, the code shows above the picture, which follows as you type. Hide diagram in the block's controls keeps the code showing; Show diagram brings the picture back. When the code has a mistake, the block shows it with a short note saying where. In a narrow window, a wide flowchart turns to run from top to bottom. {{doc:markdown}} has an example in a Markdown file.</p>
+<h2>Names and wrapping</h2><p>Click the caption above a code block to give it a filename or a useful description. Long lines scroll horizontally by default. Enable wrapping in the block's controls when you would rather read them without scrolling.</p>
+<pre lang="plaintext" caption="Example error log" wrap="true"><code>2026-11-01 09:42:17.381 ERROR [save] No space left on device. The document remains unsaved; free some space and save again.</code></pre>
+<h2>Copy and fold</h2><ul><li>The copy button copies the complete code block without its line numbers.</li><li>Use the triangle on the left to fold a long block.</li><li>The document theme controls line numbers. Craft, Feishu and Obsidian show them; Notion does not.</li></ul>
+<h1>Mermaid diagrams</h1><p>Mermaid describes a diagram in a few lines of text. Set a code block's language to Mermaid (or type <code>```mermaid</code> and a space at the start of a line) and Quiet draws the code as a diagram. Changing the diagram means changing the words: no boxes to drag, no arrows to line up.</p>
 <pre lang="mermaid"><code>flowchart LR
   A[Write] --&gt; B{Ready?}
   B -- Yes --&gt; C[Publish]
   B -- No --&gt; D[Revise] --&gt; B</code></pre>
-<h2>Names and wrapping</h2><p>Click the caption above a code block to give it a filename or a useful description. Long lines scroll horizontally by default. Enable wrapping in the block's controls when you would rather read them without scrolling.</p>
-<pre lang="plaintext" caption="Example error log" wrap="true"><code>2026-11-01 09:42:17.381 ERROR [save] No space left on device. The document remains unsaved; free some space and save again.</code></pre>
-<h2>Copy and fold</h2><ul><li>The copy button copies the complete code block without its line numbers.</li><li>Use the triangle on the left to fold a long block.</li><li>The document theme controls line numbers. Craft, Feishu and Obsidian show them; Notion does not.</li></ul>
+<h2>Edit a diagram</h2><ul><li>Click the diagram to edit it: while the cursor is in the block, the code shows above the picture, which follows as you type.</li><li>Hide diagram in the block's toolbar keeps the code showing; Show diagram brings the picture back.</li><li>When the code has a mistake, the block shows it with a short note saying which line and character.</li><li>In a narrow window, a wide flowchart turns to run from top to bottom.</li><li>In a Markdown file, Mermaid is still an ordinary code block that other editors can read; see {{doc:markdown}}.</li></ul>
+<h2>Thirteen kinds</h2><p>The first line of the code says which kind to draw:</p>
+<table><colgroup><col width="230"/><col width="460"/></colgroup><thead><tr><th><p>Diagram</p></th><th><p>First line</p></th></tr></thead><tbody>
+<tr><td><p>Flowchart</p></td><td><p><code>flowchart LR</code> (left to right) or <code>flowchart TD</code> (top down)</p></td></tr>
+<tr><td><p>Sequence diagram</p></td><td><p><code>sequenceDiagram</code></p></td></tr>
+<tr><td><p>Class diagram</p></td><td><p><code>classDiagram</code></p></td></tr>
+<tr><td><p>State diagram</p></td><td><p><code>stateDiagram-v2</code></p></td></tr>
+<tr><td><p>Entity relationship diagram</p></td><td><p><code>erDiagram</code></p></td></tr>
+<tr><td><p>Gantt chart</p></td><td><p><code>gantt</code></p></td></tr>
+<tr><td><p>Pie chart</p></td><td><p><code>pie</code></p></td></tr>
+<tr><td><p>Mind map</p></td><td><p><code>mindmap</code></p></td></tr>
+<tr><td><p>User journey</p></td><td><p><code>journey</code></p></td></tr>
+<tr><td><p>Timeline</p></td><td><p><code>timeline</code></p></td></tr>
+<tr><td><p>Git graph</p></td><td><p><code>gitGraph</code></p></td></tr>
+<tr><td><p>Quadrant chart</p></td><td><p><code>quadrantChart</code></p></td></tr>
+<tr><td><p>XY chart (bars and lines)</p></td><td><p><code>xychart-beta</code></p></td></tr>
+</tbody></table>
+<p>To draw a new diagram, copy the closest example and change its words.</p>
+<h2>The ones you will use most</h2><h3>Sequence diagram</h3><p>Who passes what to whom, in order:</p>
+<pre lang="mermaid"><code>sequenceDiagram
+  participant U as You
+  participant Q as Quiet
+  U-&gt;&gt;Q: Open a note
+  Q--&gt;&gt;U: Show it
+  U-&gt;&gt;Q: Type
+  Note over U,Q: Saved after a short pause</code></pre>
+<h3>Gantt chart</h3><p>When each part of a plan starts and how many days it takes:</p>
+<pre lang="mermaid"><code>gantt
+  title Release plan
+  dateFormat YYYY-MM-DD
+  section Build
+  Write the code :a1, 2026-12-01, 5d
+  Write the guides :after a1, 3d
+  section Ship
+  Release :2026-12-10, 2d</code></pre>
+<h3>Pie chart</h3><p>How big each part is:</p>
+<pre lang="mermaid"><code>pie title Time this week
+  "Writing" : 45
+  "Reading" : 30
+  "Tidying" : 25</code></pre>
+<h3>Mind map</h3><p>Indentation sets the level: one step further right is one level down.</p>
+<pre lang="mermaid"><code>mindmap
+  root((Quiet))
+    Write
+      Paragraphs
+      Tables
+    Draw
+      Boards
+      Mermaid diagrams</code></pre>
+<h2 folded="true">Examples of the other eight</h2><h3>Class diagram</h3>
+<pre lang="mermaid"><code>classDiagram
+  class Note {
+    +String title
+    +save() void
+  }
+  Note &lt;|-- Page
+  Note &lt;|-- Board</code></pre>
+<h3>State diagram</h3>
+<pre lang="mermaid"><code>stateDiagram-v2
+  [*] --&gt; Draft
+  Draft --&gt; Review : share
+  Review --&gt; Draft : edit
+  Review --&gt; [*] : publish</code></pre>
+<h3>Entity relationship diagram</h3>
+<pre lang="mermaid"><code>erDiagram
+  FOLDER ||--o{ PAGE : contains
+  PAGE {
+    string title
+    date modified
+  }</code></pre>
+<h3>User journey</h3>
+<pre lang="mermaid"><code>journey
+  title Writing a note
+  section Start
+    Open the app: 5: Me
+    Find the folder: 3: Me
+  section Write
+    Type: 5: Me</code></pre>
+<h3>Timeline</h3>
+<pre lang="mermaid"><code>timeline
+  title My year
+  Spring : Start a diary
+  Summer : Sort the travel notes : Draw the route
+  Autumn : Write reading notes</code></pre>
+<h3>Git graph</h3>
+<pre lang="mermaid"><code>gitGraph
+  commit
+  branch draft
+  commit
+  commit
+  checkout main
+  merge draft
+  commit</code></pre>
+<h3>Quadrant chart</h3>
+<pre lang="mermaid"><code>quadrantChart
+  title What to do first
+  x-axis Low effort --&gt; High effort
+  y-axis Low value --&gt; High value
+  Outline: [0.3, 0.8]
+  Rewrite: [0.8, 0.7]
+  Typos: [0.2, 0.3]</code></pre>
+<h3>XY chart</h3>
+<pre lang="mermaid"><code>xychart-beta
+  title "Words per day"
+  x-axis [Mon, Tue, Wed, Thu, Fri]
+  y-axis "Words" 0 --&gt; 2000
+  bar [800, 1200, 600, 1500, 1800]
+  line [700, 1000, 900, 1300, 1600]</code></pre>
 <h1>Equations</h1><h2>Insert an equation</h2><p>Type LaTeX between dollar signs: <code>$a^2+b^2=c^2$</code> becomes <latex>a^2+b^2=c^2</latex> when you type the closing dollar sign. Double-dollar delimiters work too.</p><p>You can also choose Equation from the slash menu. Press Esc to finish editing. Click an existing equation to edit it again; invalid input is marked without damaging the document.</p>
 <h2>Common examples</h2><table><colgroup><col width="300"/><col width="390"/></colgroup><thead><tr><th><p>Result</p></th><th><p>LaTeX</p></th></tr></thead><tbody>
 <tr><td><p><latex>\frac{a}{b} + \sqrt{x}</latex></p></td><td><p><code>\frac{a}{b} + \sqrt{x}</code></p></td></tr><tr><td><p><latex>x_1, x_2, \ldots, x_n</latex></p></td><td><p><code>x_1, x_2, \ldots, x_n</code></p></td></tr><tr><td><p><latex>\sum_{i=1}^{n} i = \frac{n(n+1)}{2}</latex></p></td><td><p><code>\sum_{i=1}^{n} i = \frac{n(n+1)}{2}</code></p></td></tr><tr><td><p><latex>\int_0^1 x^2 \, dx = \frac{1}{3}</latex></p></td><td><p><code>\int_0^1 x^2 \, dx = \frac{1}{3}</code></p></td></tr><tr><td><p><latex>\lim_{x \to 0} \frac{\sin x}{x} = 1</latex></p></td><td><p><code>\lim_{x \to 0} \frac{\sin x}{x} = 1</code></p></td></tr><tr><td><p><latex>\alpha, \beta, \gamma, \Delta, \Omega</latex></p></td><td><p><code>\alpha, \beta, \gamma, \Delta, \Omega</code></p></td></tr><tr><td><p><latex>A = \begin{pmatrix} 1 &amp; 2 \\ 3 &amp; 4 \end{pmatrix}</latex></p></td><td><p><code>\begin{pmatrix} 1 &amp; 2 \\ 3 &amp; 4 \end{pmatrix}</code></p></td></tr><tr><td><p><latex>f(x) = \begin{cases} x &amp; x \ge 0 \\ -x &amp; x &lt; 0 \end{cases}</latex></p></td><td><p><code>\begin{cases} x &amp; x \ge 0 \\ -x &amp; x &lt; 0 \end{cases}</code></p></td></tr>

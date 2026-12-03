@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::design::{Badge, Button, ButtonSize, Card, Dialog, Field, Popover, Item, Kbd, Label, MenuItem, MenuLabel, MenuSeparator, Radio, Segment, Segmented, Separator, Slider, Switch, Textarea, Toast, ToastTone, geo};
+use crate::design::focus::{Focusable, Roving, focusable};
 
 type Cx<'a> = Context<'a, Gallery>;
 
@@ -12,14 +13,14 @@ const OPS: [&str; 6] = ["是", "不是", "包含", "不包含", "为空", "不�
 const FIELDS: [(&str, &str); 5] = [("ft-text", "Title"), ("ft-text", "Author"), ("ft-select", "Status"), ("ft-number", "Pages"), ("star", "Rating")];
 
 /// A checkbox to click.
-fn check(k: K, cx: &mut Cx, on: bool) -> Stateful<Div> { div().id(k).cursor_pointer().child(checkbox(on)).on_click(tap(cx, move |g, _, _| g.flip(k))) }
+fn check(k: K, cx: &mut Cx, on: bool) -> Focusable { focusable(div().id(k).cursor_pointer().child(checkbox(on)), 6.).on_click(tap(cx, move |g, _, _| g.flip(k))) }
 /// A switch to click.
-fn toggle(k: K, cx: &mut Cx, on: bool, enabled: bool) -> Stateful<Div> {
-    div().id(k).when(enabled, |d| d.cursor_pointer().on_click(tap(cx, move |g, _, _| g.flip(k)))).child(switch(on, enabled))
+fn toggle(k: K, cx: &mut Cx, on: bool, enabled: bool) -> Focusable {
+    focusable(div().id(k).when(enabled, |d| d.cursor_pointer().on_click(tap(cx, move |g, _, _| g.flip(k)))).child(switch(on, enabled)), 10.).disabled(!enabled)
 }
 /// A segmented control whose segments pick.
 fn segs(g: &Gallery, k: K, opts: &[&'static str], cx: &mut Cx) -> Segmented {
-    let mut s = Segmented::new();
+    let mut s = Segmented::new().named(k);
     for (i, o) in opts.iter().enumerate() { s = s.child(Segment::new((k.0, k.1 * 16 + i), o.to_string()).selected(g.at(k) == i).on_click(tap(cx, move |g, _, _| { g.pick.insert(k, i); }))); }
     s
 }
@@ -42,7 +43,8 @@ fn slider(g: &Gallery, cx: &mut Cx) -> Stateful<Div> {
         let t = (f32::from(x - bd.left()) - 8.) / (f32::from(bd.size.width) - 16.);
         g.pick.insert(("sld", 0), (t.clamp(0., 1.) * 10.).round() as usize);
     };
-    div().id("sld-live").w(px(200.)).relative().py(px(2.)).child(Slider::new("sld-l", g.at(("sld", 0)) as f32 / 10.))
+    let keys = cx.listener(|g, v: &f32, _, cx| { g.pick.insert(("sld", 0), (v * 10.).round() as usize); cx.notify(); });
+    div().id("sld-live").w(px(200.)).relative().py(px(2.)).child(Slider::new("sld-l", g.at(("sld", 0)) as f32 / 10.).keys(0.1, move |v, window, cx| keys(&v, window, cx)))
         .child(canvas(move |bd, _, _| rec.set(bd), |_, _, _, _| {}).absolute().inset_0())
         .on_mouse_down(MouseButton::Left, cx.listener(move |g, e: &MouseDownEvent, _, cx| { set(g, e.position.x, a.get()); cx.notify() }))
         .on_mouse_move(cx.listener(move |g, e: &MouseMoveEvent, _, cx| if e.pressed_button == Some(MouseButton::Left) { set(g, e.position.x, b.get()); cx.notify() }))
@@ -154,15 +156,16 @@ pub fn fields(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
 pub fn toggles(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
     let live = row()
         .child(item("Checkbox", div().flex().gap(px(16.)).child(check(("chk", 0), cx, g.is(("chk", 0)))).child(check(("chk", 1), cx, g.is(("chk", 1))))))
-        .child(item("带文字", div().id("chk-l").flex().items_center().gap(px(8.)).cursor_pointer().on_click(tap(cx, |g, _, _| g.flip(("chk", 2)))).child(checkbox(g.is(("chk", 2)))).child(t("允许多选"))))
+        .child(item("带文字", focusable(div().id("chk-l").flex().items_center().gap(px(8.)).cursor_pointer().child(checkbox(g.is(("chk", 2)))).child(t("允许多选")), 6.).on_click(tap(cx, |g, _, _| g.flip(("chk", 2))))))
         .child(item("Switch", div().flex().gap(px(16.)).child(toggle(("sw", 0), cx, g.is(("sw", 0)), true)).child(toggle(("sw", 1), cx, g.is(("sw", 1)), true))))
         .child(item("Segmented（两段）", segs(g, ("seg", 0), &["A → Z", "Z → A"], cx).w(px(200.))))
         .child(item("Segmented（四段）", segs(g, ("seg", 1), &["低", "中等", "高", "超高"], cx).w(px(260.))))
-        .child(item("Segmented（图标）", Segmented::new()
+        .child(item("Segmented（图标）", Segmented::new().named("seg-ic")
             .child(Segment::new("seg-ic-0", "").icon("view-grid").selected(g.at(("seg-ic", 0)) == 0).on_click(tap(cx, |g, _, _| { g.pick.insert(("seg-ic", 0), 0); })))
             .child(Segment::new("seg-ic-1", "").icon("view-list").selected(g.at(("seg-ic", 0)) == 1).on_click(tap(cx, |g, _, _| { g.pick.insert(("seg-ic", 0), 1); })))))
-        .child(item("Radio", div().flex().gap(px(16.)).children((0..2).map(|i| div().id(("rd", i)).flex().items_center().gap(px(8.)).cursor_pointer()
-            .on_click(tap(cx, move |g, _, _| { g.pick.insert(("rd", 0), i); })).child(Radio::new(g.at(("rd", 0)) == i)).child(t(["仅文本", "所有内容"][i]))))))
+        .child(item("Radio", Roving::new("rd-group", div().flex().gap(px(16.)).children((0..2).map(|i| focusable(div().id(("rd", i)).flex().items_center().gap(px(8.)).cursor_pointer()
+            .child(Radio::new(g.at(("rd", 0)) == i)).child(t(["仅文本", "所有内容"][i])), 6.).picked(g.at(("rd", 0)) == i)
+            .on_click(tap(cx, move |g, _, _| { g.pick.insert(("rd", 0), i); }))))).picks()))
         .child(item("Swatch（选项、填色、画板颜色）", swatches(g, ("sw-c", 0), 10, 22., cx).w(px(200.))))
         .child(item("Slider（按下、拖动）", slider(g, cx)));
     let still = row()
@@ -171,7 +174,7 @@ pub fn toggles(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         .child(item("Switch · 关 / 开 / 不可用", div().flex().gap(px(16.)).child(switch(false, true)).child(switch(true, true)).child(switch(true, false))))
         .child(item("Slider · 0 / 40% / 混合 / 不可用", div().w(px(200.)).flex().flex_col().gap(px(16.))
             .child(Slider::new("sld0", 0.)).child(Slider::new("sld1", 0.4)).child(Slider::new("sld2", 0.7).mixed(true)).child(Slider::new("sld3", 0.6).disabled(true))))
-        .child(item("Segmented · 一段不可用", Segmented::new().w(px(260.)).child(Segment::new("sgd0", "低").selected(true)).child(Segment::new("sgd1", "中等")).child(Segment::new("sgd2", "高").disabled(true))));
+        .child(item("Segmented · 一段不可用", Segmented::new().named("sgd").w(px(260.)).child(Segment::new("sgd0", "低").selected(true)).child(Segment::new("sgd1", "中等")).child(Segment::new("sgd2", "高").disabled(true))));
     two(live, still)
 }
 

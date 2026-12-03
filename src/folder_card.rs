@@ -41,7 +41,7 @@ pub(crate) struct FolderCards {
     bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// Each card's / list row's place in the layout, before `motion` moves it
     /// (`card_motion`): a reorder is aimed at these, so cards making room never move the targets.
-    slots: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    pub(crate) slots: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// How far each card / row stands from its layout place, gliding to make room (手动排序).
     motion: RefCell<HashMap<String, (Spring<2>, Instant)>>,
     /// The folder cards' papers and counts, kept while the entries hold (`Entries::generation`).
@@ -530,7 +530,9 @@ impl Workspace {
         let (slots, key) = (self.folder_page.folders.slots.clone(), id.to_string());
         div().relative().w_full().min_w_0()
             .child(canvas(move |b, _, _| { slots.borrow_mut().insert(key.clone(), b); }, move |_, _, window, _| if moving { window.request_animation_frame(); }).absolute().inset_0())
-            .child(div().relative().left(px(x)).top(px(y)).child(child))
+            .child(div().relative().left(px(x)).top(px(y)).child(child)
+                // the keyboard's cursor item (`page_keys`)
+                .when(self.page_nav.lit.borrow().as_deref() == Some(id), |d| d.child(crate::design::focus::ring(crate::ui::ROW_RADIUS + 4.))))
             .into_any_element()
     }
 

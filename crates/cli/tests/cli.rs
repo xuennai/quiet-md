@@ -102,6 +102,59 @@ fn a_failing_script_writes_nothing() {
 }
 
 #[test]
+fn set_turns_heading_auto_numbering_on_and_off() {
+    let lib = library(&[("Plan", PLAN)]);
+    let file = || std::fs::read_to_string(lib.join("Plan.xml")).unwrap();
+    // On: blocks, outline and read --as json say so, and the file keeps seq="auto".
+    assert!(ok(&lib, &["help", "set"]).contains("--seq-auto"));
+    assert!(ok(&lib, &["set", "Plan#Goals", "--seq-auto"]).contains("set #1"));
+    assert_eq!(json(&lib, &["blocks", "Plan", "--kind", "h1"])["blocks"][0]["seq_auto"], true);
+    assert_eq!(json(&lib, &["read", "Plan", "--as", "json"])["blocks"][0]["seq_auto"], true);
+    let outline = json(&lib, &["outline", "Plan"]);
+    let seq = |text: &str| outline["headings"].as_array().unwrap().iter().find(|h| h["text"] == text).unwrap()["seq_auto"].clone();
+    assert_eq!((seq("Goals"), seq("Notes")), (serde_json::json!(true), serde_json::json!(false)));
+    assert!(file().contains("<h1 seq=\"auto\">Goals</h1>"), "{}", file());
+    // Off again: the read says so and the attribute is gone from the file.
+    ok(&lib, &["set", "Plan#Goals", "--no-seq-auto"]);
+    assert_eq!(json(&lib, &["blocks", "Plan", "--kind", "h1"])["blocks"][0]["seq_auto"], false);
+    assert!(!file().contains("seq=\"auto\""), "{}", file());
+    // A heading inserted from Markdown, numbered in a second call.
+    ok(&lib, &["insert", "Plan", "--md", "## Appendix"]);
+    ok(&lib, &["set", "Plan#Appendix", "--seq-auto"]);
+    assert!(file().contains("<h2 seq=\"auto\">Appendix</h2>"), "{}", file());
+    // --kind still makes a heading with numbering off unless --seq-auto says otherwise.
+    ok(&lib, &["set", "Plan#Appendix", "--kind", "h2"]);
+    assert!(!file().contains("seq=\"auto\""));
+    ok(&lib, &["set", "Plan#Appendix", "--kind", "h2", "--seq-auto"]);
+    assert!(file().contains("<h2 seq=\"auto\">Appendix</h2>"));
+    // Only headings take it; other blocks say what they are.
+    let todo = at(&json(&lib, &["blocks", "Plan", "--kind", "todo", "--undone"])["blocks"][0]["ref"]);
+    let o = quiet(&lib, &["set", &format!("Plan{todo}"), "--seq-auto"]);
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.starts_with("error[bad_kind]") && err.contains("only headings"), "{err}");
+    // Contradicting or malformed input is refused, not silently ignored.
+    for args in [&["set", "Plan#Goals", "--seq-auto", "--no-seq-auto"][..], &["set", "Plan#Goals", "--seq-auto=maybe"][..], &["set", "Plan#Goals", "--no-seq-auto=true"][..]] {
+        let o = quiet(&lib, args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(String::from_utf8_lossy(&o.stderr).starts_with("error[usage]"), "{args:?}");
+    }
+    let o = quiet(&lib, &["call", "set", r##"{"doc": "Plan", "at": "#1", "seq_auto": "yes"}"##]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).starts_with("error[bad_args]"));
+    let o = quiet(&lib, &["read", "Plan", "--seq-auto"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("apply to `quiet set` only"));
+    // A Markdown page cannot keep heading numbering: refused, and its file is untouched.
+    ok(&lib, &["new", "Note", "--kind", "md", "--md", "## T"]);
+    let before = std::fs::read(lib.join("Note.md")).unwrap();
+    let o = quiet(&lib, &["set", "Note#T", "--seq-auto"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("Markdown"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(std::fs::read(lib.join("Note.md")).unwrap(), before);
+}
+
+#[test]
 fn api_errors_keep_their_code() {
     let lib = library(&[("Plan", PLAN)]);
     let o = script(&lib, "lib.doc('Plan').remove('#40')", &[]);

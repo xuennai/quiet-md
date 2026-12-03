@@ -27,8 +27,10 @@ fn tool_icons(v: &TableView, t: &Table, view: &View, add: bool, cx: &Context<Tab
             crate::design::Button::ghost(id).icon(glyph).has_popup().selected(n > 0).label(if n > 0 { format!("{name} {n}") } else { name.to_string() })
         } else { tool_btn(id, glyph, n).tip_above(crate::settings::text(tip), None) };
         // hung from the button (at the bar's right: its right edges lined up), its height kept to the window
+        // pressed again while its panel is open, it shuts it (Radix's trigger toggles)
+        let was = v.popup_open_from(id);
         row = row.child(b.relative().child(v.anchor(id))
-            .on_click(cx.listener(move |v, _, window, cx| v.hang_popup(id, crate::design::Align::End, |v, pos| panels::open(v, kind, pos, window, cx)))));
+            .on_click(cx.listener(move |v, _, window, cx| if was { v.close_popup(window, cx) } else { v.hang_popup(id, crate::design::Align::End, |v, pos| panels::open(v, kind, pos, window, cx)) })));
     }
     row
 }
@@ -42,6 +44,7 @@ fn icon_button(id: &'static str, glyph: &'static str, off: bool) -> crate::desig
 pub(crate) fn bar(v: &TableView, t: &Table, view: &View, cx: &Context<TableView>) -> AnyElement {
     let (can_undo, can_redo) = { let d = &v.state.read(cx).doc; (d.can_undo(), d.can_redo()) };
     let divider = || div().flex_none().w(px(1.)).h(px(16.)).mx(px(4.)).bg(line());
+    let more_open = v.popup_open_from("tb-more");
     let left = crate::design::Button::ghost("tb-add").icon("plus").label(crate::settings::label("添加记录")).on_click(cx.listener(|v, _, window, cx| v.add_record(None, window, cx)));
     let right = div().flex_none().flex().items_center().gap(px(4.))
         .child(icon_button("tb-undo", "undo", !can_undo).on_click(cx.listener(|v, _, _, cx| v.undo(cx))))
@@ -50,7 +53,7 @@ pub(crate) fn bar(v: &TableView, t: &Table, view: &View, cx: &Context<TableView>
         .child(tool_icons(v, t, view, true, cx))
         .child(divider())
         .child(icon_button("tb-find", "search", false).on_click(cx.listener(|v, _, window, cx| v.open_find(window, cx))))
-        .child(icon_button("tb-more", "ellipsis", false).has_popup().relative().child(v.anchor("tb-more")).on_click(cx.listener(|v, _, _, cx| v.hang_popup("tb-more", crate::design::Align::End, |v, pos| v.open_popup(pos, Popup::More, cx)))))
+        .child(icon_button("tb-more", "ellipsis", false).has_popup().relative().child(v.anchor("tb-more")).on_click(cx.listener(move |v, _, window, cx| if more_open { v.close_popup(window, cx) } else { v.hang_popup("tb-more", crate::design::Align::End, |v, pos| v.open_popup(pos, Popup::More, cx)) })))
         .when(!v.standalone, |d| d.child(icon_button("tb-collapse", "x", false).tip_above(crate::settings::text("退出全屏"), None).on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::Close)))));
     div().id("tb-bar").flex_none().h(px(BAR_H)).flex().items_center().justify_between().gap(px(8.)).px(px(12.)).border_b_1().border_color(line())
         .child(left).child(right)

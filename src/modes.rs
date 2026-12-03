@@ -196,6 +196,7 @@ impl Workspace {
                     cx.notify();
                 }
             }))
+            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.mode_menu = false; cx.notify(); }))
             .child(item("mode-edit", "pen-line", crate::settings::text("编辑"), crate::settings::text("可编辑文档"), !reading, false))
             .child(item("mode-read", "eye-open", crate::settings::text("阅读"), crate::settings::text("仅查看或评论文档"), reading, true));
         let (pos, corner) = crate::design::hang(at, crate::design::Align::Start, None);

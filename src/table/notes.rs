@@ -719,7 +719,8 @@ pub(crate) fn ask(v: &TableView, window: &mut Window, cx: &Context<TableView>) -
             .child(crate::design::Button::destructive("tb-note-ask-all").label(label("一起删除")).on_click(cx.listener(move |v, _, window, cx| finish(v, records.clone(), fields.clone(), true, window, cx)))));
     Some(deferred(anchored().position(point(px(0.), px(0.))).child(
         crate::design::scrim().id("tb-note-ask-scrim").occlude().relative().w(vp.width).h(vp.height)
-            .on_mouse_down(MouseButton::Left, cx.listener(|v, _, _, cx| { v.notes.ask = None; cx.notify(); }))
+            // an alert closes by its buttons and Esc only (Radix's AlertDialog): a press outside does nothing
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(crate::design::Dialog::alert("tb-note-ask").w(px(420.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .title(label(if a.fields.is_empty() { "删除记录" } else { "删除字段/列" }))

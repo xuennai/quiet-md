@@ -12,6 +12,17 @@ pub(crate) fn key_down(v: &mut TableView, ev: &KeyDownEvent, window: &mut Window
     let cmd = if cfg!(target_os = "macos") { m.platform } else { m.control };
     // typing in a note in 记录详情: the keys are the note's
     if notes::typing(v, window, cx) { return; }
+    // A confirmation (删除记录 / 删除字段) or a popup is in front: the grid behind it takes no keys
+    // (Radix's modal content and DropdownMenu keep the keyboard); Esc shuts it, ⌘ keys pass.
+    if v.notes.ask.is_some() && !cmd {
+        if key == "escape" { v.notes.ask = None; cx.notify(); }
+        cx.stop_propagation();
+        return;
+    }
+    if (v.popup.is_some() || v.dropdown.is_some()) && !cmd && key != "escape" {
+        if matches!(key, "up" | "down" | "left" | "right" | "tab" | "enter" | "space" | "backspace" | "delete" | "f2" | "home" | "end" | "pageup" | "pagedown") { cx.stop_propagation(); }
+        return;
+    }
     if header_key(v, key, m.shift, window, cx) { cx.stop_propagation(); return; }
     let mut used = true;
     match key {
@@ -56,6 +67,8 @@ impl EntityInputHandler for TableView {
     fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.sel else { return };
+        // typing with a popup or a confirmation in front doesn't start editing the cell behind it
+        if self.popup.is_some() || self.dropdown.is_some() || self.notes.ask.is_some() { return; }
         if self.editing.is_some() || text.is_empty() || text.chars().any(char::is_control) { return; }
         self.begin_edit(s.head, Some(text), window, cx);
     }

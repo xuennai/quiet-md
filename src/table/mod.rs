@@ -310,6 +310,8 @@ pub struct TableView {
     /// point when it hangs from one (`hang_popup`); a popup opened at the pointer has none.
     pub(crate) anchors: Rc<std::cell::RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     pub(crate) popup_corner: Option<Anchor>,
+    /// The button the open popup hangs from (`hang_popup`), so pressing it again shuts it.
+    pub(crate) popup_from: Option<String>,
     /// The grid's scroll thumbs, down and across (`design::scroll::Thumb`).
     pub(crate) bar_thumbs: [Rc<crate::design::scroll::Thumb>; 2],
     _refresh: Task<()>,
@@ -372,7 +374,7 @@ impl TableView {
             sel: None, rows_sel: HashSet::new(), col_sel: vec![], editing: None, input, aux, scroll: point(0., 0.),
             body: Rc::new(Cell::new(Bounds::default())), lanes: Cell::new((0., 0.)), drag: None, popup: None, dropdown: None, rename: None,
             expanded: None, record: Default::default(), notes: Default::default(), find: None, find_input,
-            grip_hover: None, slide: Default::default(), fit_lines: HashMap::new(), anchors: Default::default(), popup_corner: None, bar_thumbs: Default::default(), _refresh: refresh, _subs: subs,
+            grip_hover: None, slide: Default::default(), fit_lines: HashMap::new(), anchors: Default::default(), popup_corner: None, popup_from: None, bar_thumbs: Default::default(), _refresh: refresh, _subs: subs,
         }
     }
 
@@ -455,7 +457,7 @@ impl TableView {
     pub(crate) fn open_popup(&mut self, pos: Point<Pixels>, popup: Popup, cx: &mut Context<Self>) {
         self.dropdown = None;
         self.popup = Some((pos, popup));
-        self.popup_corner = None;
+        (self.popup_corner, self.popup_from) = (None, None);
         cx.notify();
     }
 
@@ -473,7 +475,12 @@ impl TableView {
         let (pos, corner) = crate::design::hang(b, align, None);
         open(self, pos);
         self.popup_corner = Some(corner);
+        if self.popup.is_some() { self.popup_from = Some(key.to_string()); }
     }
+
+    /// The popup hung from the button `key` is open (read as the button draws: by the click, the
+    /// press outside the popup has already shut it).
+    pub(crate) fn popup_open_from(&self, key: &str) -> bool { self.popup.is_some() && self.popup_from.as_deref() == Some(key) }
 
     /// The open popup's room to the window's edge, for its `Popover::fit` (`design::room`).
     pub(crate) fn popup_room(&self) -> f32 {

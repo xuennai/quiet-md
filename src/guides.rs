@@ -46,6 +46,8 @@ const WINDOWS_TEXT: &[(&str, &str)] = &[
     ("Hold <code>⌥</code> to do the same for every folder inside.", "Hold <code>Alt</code> to do the same for every folder inside."),
     // ⌃⌘D is Ctrl+Shift+D there (Ctrl+Alt reads as AltGr, #290); this entry serves the Chinese guides too
     ("<code>⌃ ⌘ D</code>", "<code>Ctrl+Shift+D</code>"),
+    // 专注模式 is Ctrl+Shift+Enter off the Mac (focus.rs: Ctrl+. is the input method's); for the Chinese guides too
+    ("<code>⌘ .</code>", "<code>Ctrl+Shift+Enter</code>"),
     // The system-wide quick-note shortcut exists on macOS only.
     ("<p>A global shortcut can open a small note window while you are using another app. Write the thought down, then close the window; it is saved with your documents.</p><ul><li>The global shortcut is on from the start: <code>⌥ Space</code>. If another app already uses it, choose another combination in Settings › Shortcuts, such as <code>⌥ ⇧ Space</code>, or clear it there to turn it off. Registration failures are shown in settings.</li>",
      "<p>A note window is a small window of its own for writing a thought down. Close it when you are done; the note is saved with your documents.</p><ul>"),
@@ -84,6 +86,9 @@ const LINUX_TEXT: &[(&str, &str)] = &[
     ("In File Explorer", "In the file manager"), ("File Explorer", "the file manager"),
     ("按 <code>Win+Shift+S</code> 可以把框选的区域截图到剪贴板。", "用系统自带的截图工具可以把框选的区域截图到剪贴板。"),
     ("文件资源管理器", "文件管理器"),
+    // Vim 编辑模式's 自动切换输入法 isn't offered on Linux (settings.rs).
+    ("<li>If you type with an input method, turn on Switch input method automatically below it: outside Insert mode the keyboard switches to English input, and back when you insert.</li>", ""),
+    ("<li>用中文输入法时，可以打开下方的“自动切换输入法”：离开插入模式时切到英文输入，回到插入模式时切回来。</li>", ""),
 ];
 
 /// A guide document as the Linux build seeds it: `for_windows`, Windows' names made general.

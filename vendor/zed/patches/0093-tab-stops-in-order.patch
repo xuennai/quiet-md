@@ -1,0 +1,42 @@
+Window::tab_stops: the last frame's tab stops in tab order, each handle once, so the app can keep Tab inside a dialog or menu (a focus trap) without moving focus through everything behind it.
+
+diff --git a/crates/gpui/src/tab_stop.rs b/crates/gpui/src/tab_stop.rs
+index 77427f3c32c0d6262481938078902fc5c042bac1..035381cb9c4a7d0dd30dcadd6aeb1efd520be192 100644
+--- a/crates/gpui/src/tab_stop.rs
++++ b/crates/gpui/src/tab_stop.rs
+@@ -150,6 +150,19 @@ impl TabStopMap {
+         self.sorted = true;
+     }
+ 
++    /// quiet.md: every tab stop in tab order, each handle once (where it was inserted last), for a
++    /// focus trap that cycles through the ones inside it.
++    pub(crate) fn ordered(&mut self) -> Vec<FocusHandle> {
++        self.ensure_sorted();
++        let mut out = Vec::new();
++        for (position, node) in self.nodes.iter().enumerate() {
++            if !node.tab_stop { continue; }
++            let Some(handle) = self.focus_handle_for_order(node) else { continue };
++            if self.by_id.get(&handle.id) == Some(&position) { out.push(handle); }
++        }
++        out
++    }
++
+     pub fn replay(&mut self, nodes: &[TabStopOperation]) {
+         for node in nodes {
+             match node {
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index f24801883319a1349eca0fbc587d446152f5aece..63efb72fb115a9eb012a10111f3fdbf8c4f56183 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -2774,6 +2774,11 @@ impl Window {
+         }
+     }
+ 
++    /// quiet.md: the last frame's tab stops in tab order (a focus trap keeps to those it contains).
++    pub fn tab_stops(&mut self) -> Vec<FocusHandle> {
++        self.rendered_frame.tab_stops.ordered()
++    }
++
+     /// Move focus to previous tab stop.
+     pub fn focus_prev(&mut self, cx: &mut App) {
+         if !self.focus_enabled {

@@ -77,7 +77,7 @@ shadcn Neutral 主题的语义色，浅色、深色各一套，用 `theme::dark(
 - **菜单快捷键的字距**（`tracking-widest`）：GPUI 没有 letter-spacing，把字符拆开、每个后面空 0.1em 来模拟。
 - **对话框遮罩的模糊**（`backdrop-blur-xs`）：GPUI 画不了背景模糊，只有黑 10%。
 - **提示气泡不自动换行**（`max-w-xs`）：气泡按行量宽来定位，调用方用 `\n` 分行。
-- **按钮、开关等没有 `focus-visible` 焦点环**：这些控件不接键盘焦点。
+- **焦点环画成空心的一圈**：shadcn 的 `ring-3 ring/50` 是盒子外面 3px 的 box-shadow。GPUI 把阴影整块画在元素底下，透明底的控件（ghost、link）会被涂成一块灰，所以焦点环是叠在控件上的一个 3pt 空心圆角框（`focus::ring`），颜色、宽度照旧。什么时候显示照 Radix 的 `:focus-visible`，见 [FOCUS.md](FOCUS.md)。
 
 - **只有图标的 xs 按钮，图标 16。** shadcn 的 icon-xs 是 `size-3`（12）。侧栏行上的 …、新建、关闭 × 这些地方原来都是 15–16，缩到 12 又小又细（维护者 2026-11-24）。带文字的 xs 仍是 12。
 

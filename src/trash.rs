@@ -124,7 +124,8 @@ impl Workspace {
         let auto = Button::ghost("trash-days").no_drag().mr(px(4.)).has_popup().selected(open)
             .label(crate::localized_count!(days, "{} 天后自动删除", "Delete after {} day", "Delete after {} days", days)).icon_end("chevron-down")
             .relative().child(self.folder_page.track("trash-days"))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.trash_menu = None; w.trash_days_menu = !open; cx.notify(); }));
+            .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.trash_menu = None; w.trash_days_menu = !open; cx.notify(); }))
+            .on_click(crate::design::focus::keyboard_click(cx.listener(move |w, _, _, cx| { w.trash_menu = None; w.trash_days_menu = !open; cx.notify(); })));
         let header = page_header(self, "回收站", 26., cx).child(auto).children(empty).child(
             crate::ui::header_icon("trash-search", "search").has_popup()
                 .tip_label(crate::shortcuts::keys(crate::settings::text("搜索(⌘ + J)")).into(), crate::ui::TipSide::Below)
@@ -250,6 +251,7 @@ impl Workspace {
                 w.trash_menu = None;
                 cx.notify();
             }))
+            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.trash_menu = None; cx.notify(); }))
             .child(item("tm-restore", "restore", crate::settings::text("恢复"), false).on_click(cx.listener(move |w, _, _, cx| {
                 w.trash_menu = None;
                 w.confirm = Some(Confirm::Restore(a.clone()));
@@ -279,6 +281,7 @@ impl Workspace {
         });
         let mut menu = Popover::new("trash-days-menu").menu().w(px(crate::design::menu_w::SM))
             .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.trash_days_menu = false; cx.notify(); }))
+            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.trash_days_menu = false; cx.notify(); }))
             .child(MenuLabel::new(crate::settings::tr("自动删除", "Auto-delete")));
         for n in DAY_CHOICES {
             menu = menu.child(MenuItem::new(SharedString::from(format!("trash-days-{n}"))).checked(days == n)
@@ -480,10 +483,12 @@ impl Workspace {
             (true, false) => {
                 self.confirm_return = Some(window.focused(cx).map(|f| f.downgrade()));
                 window.focus(&self.confirm_focus, cx);
+                // then the button ↩ answers (`autofocus`: 取消 on a delete, else the action)
+                crate::design::focus::enter_later(&self.confirm_focus, window);
             }
             (false, true) => {
                 let back = self.confirm_return.take().flatten().and_then(|f| f.upgrade());
-                if !self.confirm_focus.is_focused(window) { return }
+                if !self.confirm_focus.contains_focused(window, cx) { return }
                 match back.or_else(|| self.editor.as_ref().map(|e| e.read(cx).focus.clone())) {
                     Some(f) => window.focus(&f, cx),
                     None => window.focus(&self.focus, cx),
@@ -621,12 +626,16 @@ impl Workspace {
             Confirm::Refs { show: false, no_ask } => Some(*no_ask),
             _ => None,
         };
-        let ok = if danger { Button::destructive("confirm-ok") } else { Button::primary("confirm-ok") }.label(action);
-        // The dialog holds focus while it is up (`sync_confirm_focus`): ↩ and Esc are its own keys.
+        // The focus goes to the button ↩ answers (`autofocus`): 取消 on one that deletes or empties (Radix's
+        // AlertDialog focuses Cancel), so a stray ↩ never throws anything away; the action on the others.
+        let ok = if danger { Button::destructive("confirm-ok") } else { Button::primary("confirm-ok") }.label(action).relative().children(crate::devtools::anchor_probe("confirm-ok"))
+            .when(!danger, |b| b.autofocus());
+        // The dialog holds focus while it is up (`sync_confirm_focus`): ↩ and Esc are its own keys, Tab stays inside;
+        // ↩ on a button Tab moved to clicks that one.
         let dialog = Dialog::alert("confirm-dialog")
             .key_context("Confirm")
-            .track_focus(&self.confirm_focus)
-            .on_action(cx.listener(|w, _: &ConfirmOk, window, cx| w.confirm_ok(window, cx)))
+            .map(|d| crate::design::focus::trap(d, &self.confirm_focus))
+            .on_action(cx.listener(move |w, _: &ConfirmOk, window, cx| if crate::design::focus::on_button(window) { cx.propagate() } else if danger { w.dismiss_confirm(cx) } else { w.confirm_ok(window, cx) }))
             .on_action(cx.listener(|w, _: &ConfirmCancel, _, cx| w.dismiss_confirm(cx)))
             .w(px(if matches!(c, Confirm::SaveFailed | Confirm::Migrate(_)) { 520. } else { 400. }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -638,7 +647,7 @@ impl Workspace {
                     .items_center()
                     .gap(px(8.))
                     .child(div().flex_1().children(no_ask.map(|on| {
-                        div()
+                        crate::design::focus::focusable(div()
                             .id("confirm-no-ask")
                             .flex()
                             .items_center()
@@ -651,9 +660,9 @@ impl Workspace {
                                 cx.notify();
                             }))
                             .child(Checkbox::new(on))
-                            .child(ui_text(crate::settings::text("不再提示")))
+                            .child(ui_text(crate::settings::text("不再提示"))), 6.)
                     })))
-                    .child(Button::outline("confirm-cancel").label(if matches!(c, Confirm::Migrate(_)) { crate::settings::tr("稍后", "Later") } else { crate::settings::text("取消") }).on_click(cx.listener(|w, _, _, cx| {
+                    .child(Button::outline("confirm-cancel").label(if matches!(c, Confirm::Migrate(_)) { crate::settings::tr("稍后", "Later") } else { crate::settings::text("取消") }).when(danger, |b| b.autofocus()).on_click(cx.listener(|w, _, _, cx| {
                         // 稍后 asks again in a week, not at every launch.
                         if matches!(w.confirm, Some(Confirm::Migrate(_))) { crate::settings::migrate_later(); }
                         w.dismiss_confirm(cx);

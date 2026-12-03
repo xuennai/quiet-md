@@ -33,12 +33,13 @@
 | `button.rs` | `Button` + `ButtonVariant`（Primary / Outline / Secondary / Ghost / Destructive / Link）+ `ButtonSize`（Lg 40 / Default 36 / Sm 32 / Tool 28 / Xs 24）；`icon`、`icon_end`、`label`、`selected`、`disabled`、`variant` | Button |
 | `card.rs` | `Card`、`Item`、`Separator` | Card、Item、Separator |
 | `toast.rs` | `Toast` + `ToastTone`，`toast::{show, toaster, dismiss_front, dismiss_where}` | Sonner（Radix Toast 的结构） |
-| `menu.rs` | `Popover`（`.menu()`、`.padded()`）、`MenuItem`、`MenuLabel`、`MenuSeparator`；常量 `menu::PAD`、`ROW_H`、`SEP_H`、`LABEL_H` 给算子菜单位置用 ；`MenuItem::switch(on)`（带开关的行：点了只切换，菜单留着，Esc 和点外面才关）；`hang`（按钮菜单挂在量到的按钮下 4、`Align::Start / End`、放不下翻上去）、`room` + `Popover::fit`（放不下时限高、滚动） | DropdownMenu、Popover |
+| `menu.rs` | `Popover`（`.menu()`、`.padded()`）、`MenuItem`、`MenuLabel`、`MenuSeparator`；常量 `menu::PAD`、`ROW_H`、`SEP_H`、`LABEL_H` 给算子菜单位置用 ；`MenuItem::switch(on)`（带开关的行：点了只切换，菜单留着，Esc 和点外面才关）；`hang`（按钮菜单挂在量到的按钮下 4、`Align::Start / End`、放不下翻上去）、`room` + `Popover::fit`（放不下时限高、滚动）；`Popover::keyboard(close)` + `MenuItem::opens(f)`（键盘菜单，见 [FOCUS.md](FOCUS.md)） | DropdownMenu、Popover |
 | `scroll.rs` | `ScrollBar`（`render(&handle)`；`rounded(r)` / `corners(top, bottom)`：上下各让出整个圆角加 1，`ends_for`，贴窗口角的用 `WINDOW_R`；`make_room(el, inset)` / `room(inset)`：框溢出时右边让出滚动条通道，`inset` 是内容本来离右边的距离，定宽的框加宽）、`scroll::bar(key, &handle, r)` / `bar_corners`（给任何 `overflow_y_scroll` 框挂上，放在框的最后一个子元素）和 `scroll::make_room(el, key, inset)`（同一个框，放在它样式的最后）、`Fade`、`THUMB` / `PAD` / `thumb_color`（页面和宽表格自己的滚动条也用）。`Popover::fit` 自己做好这些，内容不是菜单行时用 `.inset(x)` 说明 | ScrollArea、ScrollBar |
 | `field.rs` | `Field`（`Field::select`、`Field::select_value`，`FieldSize`）、`Textarea`、`Label` | Input、SelectTrigger、Textarea、Label |
 | `control.rs` | `Checkbox`（含半选）、`Radio`、`Switch`（`.keyed(id)`：切换时滑过去）、`Segmented` + `Segment`（可带图标） | Checkbox、RadioGroupItem、Switch、Tabs |
 | `badge.rs` | `Badge`（`new` / `primary` / `outline` / `destructive`、`chip(i)`、`colored`、`closable`）、`Kbd`、`KbdGroup` | Badge、Kbd、KbdGroup |
-| `dialog.rs` | `Dialog`（`title`、`description`、`footer`、`closable`、`keys`；`Dialog::alert`）、`DialogFocus`、`scrim()` | Dialog、AlertDialog |
+| `dialog.rs` | `Dialog`（`title`、`description`、`footer`、`closable`、`keys`；`Dialog::alert`）、`DialogFocus`（即 `focus::Scope`）、`scrim()` | Dialog、AlertDialog |
+| `focus.rs` | 键盘焦点：`root`（窗口根：Tab / ⇧Tab、焦点环何时显示）、`control`（控件进 Tab 顺序、焦点环、鼠标点击不抢焦点）、`ring`、`Scope`（打开时接焦点、关上还回去）、`trap`（Tab 不出框）、`autofocus`、`on_button`、`keyboard_click`、`restore`、`focusable`（给只负责画的开关、复选框、单选接焦点）、`Roving`（一组一个停靠点、方向键在组内走）、`member`、`eat_key_up`；`Field::select` 的触发框自带焦点；见 [FOCUS.md](FOCUS.md) | Radix 的 FocusScope、RovingFocusGroup、`:focus-visible` |
 | `toolbar.rs` | `Toggle`（`ToggleSize`）、`ButtonGroup`、`ButtonGroupSeparator`、`Toolbar`、`block_handle()`；常量 `TOOLBAR_H`、`TOOLBAR_PAD`、`TOOLBAR_GAP`、`toolbar::w::*` 和 `toolbar_layout()` 给算下拉位置用 | Toggle、ToggleGroup、ButtonGroup（Toolbar 是这几样拼的） |
 
 ### 公开 API
@@ -59,7 +60,7 @@
 | `Radio` | `Radio::new(picked)` | — | `.disabled(bool)` | `Styled`（同上） |
 | `Switch` | `Switch::new(on)` | — | `.disabled(bool)` | `Styled`（同上） |
 | `Swatch` | `Swatch::new(id, fill)` | `.sized(f32)`（默认 22） | `.selected(bool)`（选中：2pt 的 `ring` 环，用边框画；否则 1pt 的 `border` 边）；`.child()` 叠在颜色上（快捷键角标、无色的棋盘格） | 同 `Button` |
-| `Slider` | `Slider::new(id, value)`（0–1） | — | `.mixed(bool)`（多选值不同：只显示轨道和滑块）、`.disabled(bool)`；6pt 的 `muted` 轨道、`primary` 已选段、16pt 白底 `primary` 边的滑块，悬停时 4pt 焦点光晕（shadcn 的 Slider）；拖动由外层元素接，`design::control::SLIDER_THUMB` 是滑块直径 | `Styled` |
+| `Slider` | `Slider::new(id, value)`（0–1） | — | `.mixed(bool)`（多选值不同：只显示轨道和滑块）、`.disabled(bool)`、`.keys(step, f)`（键盘：方向键、PgUp/PgDn、Home/End，见 FOCUS.md）；6pt 的 `muted` 轨道、`primary` 已选段、16pt 白底 `primary` 边的滑块，悬停时 4pt 焦点光晕（shadcn 的 Slider）；拖动由外层元素接，`design::control::SLIDER_THUMB` 是滑块直径 | `Styled` |
 | `Segmented` / `Segment` | `Segmented::new().child(Segment::new(id, label).selected(bool))`；`Segmented::of(id, &[..], picked)` | — | `Segment::selected(bool)`、`Segment::disabled(bool)`、`Segment::icon(name)`（文字为空时是图标分段，如宫格 / 列表切换） | `Segment`：同 `Button` |
 | `Badge` | `Badge::new(s)`（secondary）、`Badge::primary / outline / destructive(s)`、`Badge::chip(s, i)`（第 i 种选项色，9 为灰）、`Badge::colored(s, (底, 字))` | — | `.closable()`（末尾 ×） | `Styled` |
 | `Kbd` | `Kbd::new(s)` | — | — | — |

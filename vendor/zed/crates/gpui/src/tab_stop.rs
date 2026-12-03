@@ -150,6 +150,19 @@ impl TabStopMap {
         self.sorted = true;
     }
 
+    /// quiet.md: every tab stop in tab order, each handle once (where it was inserted last), for a
+    /// focus trap that cycles through the ones inside it.
+    pub(crate) fn ordered(&mut self) -> Vec<FocusHandle> {
+        self.ensure_sorted();
+        let mut out = Vec::new();
+        for (position, node) in self.nodes.iter().enumerate() {
+            if !node.tab_stop { continue; }
+            let Some(handle) = self.focus_handle_for_order(node) else { continue };
+            if self.by_id.get(&handle.id) == Some(&position) { out.push(handle); }
+        }
+        out
+    }
+
     pub fn replay(&mut self, nodes: &[TabStopOperation]) {
         for node in nodes {
             match node {

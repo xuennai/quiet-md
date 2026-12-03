@@ -650,8 +650,9 @@ impl Session {
         let all = blocks::items(doc);
         let heads: Vec<Value> = all.iter().filter_map(|it| {
             let level = blocks::heading_level(it.block)?;
+            let seq_auto = matches!(it.block.kind, BlockKind::Heading { seq_auto: true, .. });
             let chars: usize = blocks::section(doc, it.block.id).iter().filter_map(|id| blocks::find(doc, *id)).map(sub_chars).sum();
-            Some(json!({ "ref": blocks::pin(it), "level": level, "text": blocks::text_of(it.block), "chars": chars }))
+            Some(json!({ "ref": blocks::pin(it), "level": level, "seq_auto": seq_auto, "text": blocks::text_of(it.block), "chars": chars }))
         }).collect();
         let mut v = self.info(i);
         v["chars"] = json!(doc.blocks.iter().map(sub_chars).sum::<usize>());
@@ -805,13 +806,27 @@ impl Session {
             None => None,
         };
         let done = a.get("done").and_then(Value::as_bool);
-        let kind = match arg(a, "kind") { Some(k) => Some(blocks::parse_kind(k).ok_or_else(|| fail("bad_args", format!("kind {k:?}: use text, h1…h6, bullet, ordered, todo, quote, code")))?), None => None };
-        if text.is_none() && done.is_none() && kind.is_none() { return Err(fail("bad_args", "set needs text, done or kind")); }
+        let seq_auto = match a.get("seq_auto") {
+            None => None,
+            Some(Value::Bool(on)) => Some(*on),
+            Some(v) => return Err(fail("bad_args", format!("seq_auto takes true or false, not {v}"))),
+        };
+        let kind = match arg(a, "kind") { Some(k) => Some(blocks::parse_kind(k).ok_or_else(|| fail("bad_args", format!("kind {k:?}: use text, h1…h9, bullet, ordered, todo, quote, code")))?), None => None };
+        if text.is_none() && done.is_none() && kind.is_none() && seq_auto.is_none() { return Err(fail("bad_args", "set needs text, done, kind or seq_auto")); }
+        if seq_auto.is_some() && self.docs[i].kind == "md" {
+            return Err(fail("bad_kind", format!("{} is a Markdown page, which cannot keep heading auto-numbering", self.docs[i].path)).hint("auto-numbering is stored in DocxXML documents only"));
+        }
         self.edit(i, |core| {
             if let Some(k) = kind {
                 let b = core.block(id).unwrap();
                 if !b.kind.has_text() { return Err(fail("bad_kind", format!("a {} block cannot be turned into another kind", blocks::kind_name(&b.kind)))); }
                 core.turn_into(&[id], k);
+            }
+            if let Some(want) = seq_auto {
+                match &mut core.block_mut(id).unwrap().kind {
+                    BlockKind::Heading { seq_auto, .. } => *seq_auto = want,
+                    k => return Err(fail("bad_kind", format!("only headings have auto-numbering; this is a {}", blocks::kind_name(k))).hint("turn it into one first: --kind h1…h9")),
+                }
             }
             if let Some((raw, linked)) = &text {
                 let b = core.block_mut(id).unwrap();

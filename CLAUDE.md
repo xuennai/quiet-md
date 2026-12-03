@@ -40,7 +40,7 @@ Update all three Cargo.toml version numbers together when releasing (root, crate
 
 ## CI
 
-- A push to main runs only the quick job: clippy for Linux and for the Windows cfg. It takes a few minutes and builds no packages.
+- A push to main runs only the quick job: clippy for Linux, for the Windows cfg and for the website's wasm32 build (`clippy.toml` denies std calls that panic in a browser there). It takes a few minutes and builds no packages.
 - The full jobs (macOS tests, packages and self-test; Windows installer; Linux build and checks) run every night at 07:00 UTC, skipped when main has not moved. Pull requests still run them in full.
 - Before a release, or whenever you need it, run the full jobs by hand: `gh workflow run ci.yml --ref main` (workflow_dispatch).
 - An agent loop on the maintainer's side follows up the nightly result and prepares fixes on `fix/nightly-<date>` branches.

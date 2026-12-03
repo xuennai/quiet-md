@@ -1,9 +1,11 @@
 <title>导入、导出与备份</title>
 <p>笔记不该被锁在某个应用里。你可以就地编辑 Markdown 文件，导入 Markdown 或飞书 DocxXML，把页面导出为 PDF 或 Markdown，还能像备份普通文件夹一样备份你的文档。</p>
-<h1>导入</h1><p>在“文件”菜单中选择“导入为文档…”，或按 <code>⌘ ⇧ I</code>，然后选择一个或多个文件。每个文件都会成为一篇新文档；导入完成后，会打开最后导入的那一篇。</p>
+<h1>导入</h1><p>在“文件”菜单中选择“导入为文档…”，或按 <code>⌘ ⇧ I</code>，然后选择一个或多个文件。每个文件都会成为一篇新文档；导入完成后，会打开最后导入的那一篇。想直接导入到某个文件夹，就用那个文件夹的加号菜单（侧栏里文件夹名旁边，或者文件夹页右上角），选 导入 ›，再选要导入的类型。</p>
 <table><colgroup><col width="220"/><col width="470"/></colgroup><thead><tr><th><p>格式</p></th><th><p>导入效果</p></th></tr></thead><tbody><tr><td><p>Markdown</p></td><td><p>仍以 Markdown 文件保存在文档文件夹中。标题、列表、任务、代码、引用、表格、链接和图片都会变成可编辑的块。</p></td></tr><tr><td><p>纯文本</p></td><td><p>按导入器支持的 Markdown 语法导入文字。</p></td></tr><tr><td><p>飞书 DocxXML</p></td><td><p>保留支持的富文本、高亮块、分栏、表格和行内对象。</p></td></tr></tbody></table>
 <ul><li>文件名会作为文档标题。</li><li>Markdown 中以相对路径或 file 链接引用的本地图片，会被复制到文档文件夹中。</li><li>文件无法读取或格式不支持时，会提示导入失败，已有的笔记不会被替换。</li></ul><callout emoji="📋" background-color="light-blue" border-color="blue"><p>也可以直接粘贴到已有页面中。结构化内容会保留支持的格式，Markdown 文本会自动转换。按 <code>⌘ ⇧ V</code> 粘贴为纯文本。</p></callout>
 <h2>导入文件夹</h2><p>在“文件”菜单中选择“导入文件夹…”。这个文件夹会连同子文件夹一起出现在侧栏中，其中的 Markdown 和 DocxXML 文件按名称顺序变成文档。隐藏文件夹和 <code>node_modules</code> 会被跳过，原文件夹不会有任何改动。</p>
+<h2>从其他应用导入</h2><p>在“文件”菜单或加号菜单的 导入 › 中选择“从其他应用导入…”。窗口里列出 Obsidian、思源笔记、Typora 和其他 Markdown 文件夹，还有在这台电脑上找到的库，点一下就能导入，原来的文件保持不变。</p><ul><li><b>思源笔记：</b>选择工作空间、笔记本文件夹或导出的 <code>.sy.zip</code> 文件。</li><li><b>Obsidian：</b>可以“原位打开（推荐）”，和 Obsidian 共用同一份文件，详见 {{doc:markdown}}；也可以“导入一份副本”。</li><li><b>Typora 和其他 Markdown 文件夹：</b>选择放 Markdown 的文件夹，复制一份进来。</li></ul>
+<h2>从 CSV 新建数据库</h2><p>在加号菜单里选 导入 › 从 CSV 新建数据库…，选一个 CSV 或 TSV 文件，它会变成一个数据库：第一行是字段名，每个字段的类型按内容自动判断。数据库的用法见 {{doc:data-tables}}。</p>
 <p>想在原位置编辑 Markdown 文件、不导入，见 {{doc:markdown}}。</p>
 <h1>导出</h1><p>打开文档的“更多”菜单，或右键点击侧栏中的条目，选择下载格式。</p><h2>PDF</h2><p>PDF 导出按 A4 纸张排版，保留文档样式、图片和表格。适合分享只读副本，或检查打印效果。</p><h2>Markdown</h2><p>Markdown 导出的两种方式，以及富文本排版怎样写进 Markdown，见 {{doc:markdown}}。</p><h2>打印</h2><p>在文档菜单中选择“打印”，会打开系统的打印对话框。可以在那里选择打印机，或存储为 PDF。</p>
 <h1>文档文件夹</h1><p>默认位置是 <code>~/Documents/Quiet Notes</code>（旧版本建的文档库仍在 <code>~/Documents/Quiet.md</code>），首次打开 Quiet 时也可以另选位置。在 设置 › 文档库 中可以看到它在哪里。它就是一个普通文件夹，你在访达里看到的，就是侧栏里显示的。想同时使用另一个文件夹，点击侧栏顶部的“添加文件夹”（或按 <code>⌘ ⇧ O</code>）选择它，在选择窗口里也可以新建文件夹：它会和这个文件夹并列显示在侧栏里，文件仍留在原处。</p><pre lang="plaintext" caption="~/Documents/Quiet Notes"><code>Quiet Notes/
@@ -17,6 +19,7 @@
     ├── trash/         已删除的文档
     ├── history/       每篇文档的历史版本
     ├── themes/        自定义 CSS 主题
+    ├── .gitignore     不进 Git 的本机文件
     └── preferences.json, shortcuts.json</code></pre>
 <p>文档文件使用 DocxXML 格式，Markdown 文档则保存为 Markdown。文档之间的链接以相对路径保存，所以复制整个文件夹后，链接依然有效。你可以用任何编辑器查看这些文件；要在应用外修改，请先退出 Quiet。</p>
 <p>旧版本的文档库首次打开时，会迁移到这种布局。如果它位于 iCloud 云盘、Dropbox 等同步文件夹中，Quiet 会先征求你的同意，因为别的电脑上可能还在运行旧版本。旧布局会在 <code>.quiet</code> 中保留 30 天。</p>

@@ -151,6 +151,9 @@ large_enum_variant = "allow"
 field_reassign_with_default = "allow"
 wrong_self_convention = "allow"
 unusual_byte_groupings = "allow"
+# clippy.toml lists std calls that panic in a browser; only the wasm32 build
+# denies them (core's lib.rs and main.rs), since natively web_time is std.
+disallowed_methods = "allow"
 
 [lints]
 workspace = true

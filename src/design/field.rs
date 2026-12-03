@@ -52,7 +52,7 @@ impl Field {
 }
 
 impl RenderOnce for Field {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let g = geo();
         let h = match self.size { FieldSize::Default => g.field_h, FieldSize::Sm => g.field_sm_h };
         let r = match self.size { FieldSize::Default => g.field_r, FieldSize::Sm => g.field_sm_r };
@@ -61,8 +61,10 @@ impl RenderOnce for Field {
             let d = d.flex_none().h(px(h)).pl(px(g.field_px)).pr(px(if select { 8. } else { g.field_px })).flex().items_center().gap(px(6.)).rounded(px(r)).border_1()
                 .text_size(px(g.text)).text_color(color::foreground()).bg(color::field()).when(off, |d| d.opacity(0.5));
             let d = edge(d, focused, bad);
-            d.when(select && !off, |d| d.cursor_pointer().hover(|s| s.bg(color::field_hover())))
-                .children(children)
+            let d = d.when(select && !off, |d| d.cursor_pointer().hover(|s| s.bg(color::field_hover())));
+            // a select's trigger is a control: Tab reaches it, ↩ / space open it, the ring round it
+            let d = if select && !off { super::focus::control(d, r, true, false, window, cx) } else { d };
+            d.children(children)
                 .when(select, |d| d.child(icon("chevron-down", 16., color::muted_foreground()).ml_auto()))
         })
     }

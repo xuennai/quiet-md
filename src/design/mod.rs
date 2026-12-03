@@ -20,6 +20,7 @@ pub mod card;
 pub mod control;
 pub mod dialog;
 pub mod field;
+pub mod focus;
 pub mod menu;
 pub mod scroll;
 pub mod toast;
@@ -44,7 +45,7 @@ pub use dialog::{Dialog, DialogFocus, scrim};
 pub use field::{Field, FieldSize, Label, Textarea};
 #[allow(unused_imports)]
 pub use scroll::ScrollBar;
-pub use menu::{Align, MenuItem, MenuLabel, MenuSeparator, Popover, beside, beside_in, hang, room, sub_hover, sub_move, submenu_area};
+pub use menu::{Align, MenuItem, MenuLabel, MenuSeparator, Popover, beside, menu_has_focus, beside_in, hang, room, sub_hover, sub_move, submenu_area};
 pub use toolbar::{ButtonGroup, ButtonGroupSeparator, Toggle, ToggleSize, Toolbar};
 
 use crate::theme::{dark, rgbaf};

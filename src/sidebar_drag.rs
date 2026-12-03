@@ -250,6 +250,29 @@ pub(crate) fn faded(shadows: Vec<BoxShadow>, a: f32) -> Vec<BoxShadow> {
 
 
 impl Workspace {
+    /// The tree's rows as shown (folded folders' insides left out), each with its depth, for the
+    /// keys (`tree_keys`).
+    pub(crate) fn tree_rows(&self) -> Vec<(String, usize)> { self.drag_rows().iter().map(|r| (r.entry.id.clone(), r.depth)).collect() }
+    /// Whether row `id` opens (a folder, a page with child pages).
+    pub(crate) fn tree_opens(&self, id: &str) -> bool {
+        self.folder_drag.has_children(id) || self.entries.iter().any(|e| e.id == id && e.meta.folder.is_some())
+    }
+    /// Row `i`'s box in the window as last laid out, the list scrolled as it is now.
+    pub(crate) fn tree_row_box(&self, i: usize) -> Option<Bounds<Pixels>> {
+        let rows = self.drag_rows();
+        let g = group_gaps(&rows);
+        let b = self.folder_drag.bounds.get()?;
+        let top = b.top() + (self.list_scroll.offset().y - self.folder_drag.measured_offset.get()) + px(i as f32 * PITCH + g.get(i + 1).copied().unwrap_or(0.));
+        Some(Bounds::new(point(b.left(), top), size(b.size.width, px(crate::sidebar::ROW_H))))
+    }
+    /// Scrolls the list so row `i` shows whole.
+    pub(crate) fn tree_reveal(&mut self, i: usize) {
+        let (Some(r), sb) = (self.tree_row_box(i), self.list_scroll.bounds()) else { return };
+        let mut o = self.list_scroll.offset();
+        if r.top() < sb.top() { o.y += sb.top() - r.top(); } else if r.bottom() > sb.bottom() { o.y -= r.bottom() - sb.bottom(); } else { return }
+        self.list_scroll.set_offset(o);
+    }
+
     fn drag_rows(&self) -> Rc<Vec<Row>> {
         let (key, order) = (self.list_key(), self.folder_page.order());
         let mut c = self.folder_drag.rows.borrow_mut();
@@ -473,19 +496,15 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The row the selection pill sits on: the open doc, or the open folder.
-    fn sidebar_pick(&self) -> Option<String> {
-        match self.view {
-            crate::app::View::Doc => self.current.as_deref().map(|id| self.row_of(id)),
-            crate::app::View::Folder => self.folder_current.clone(),
-            _ => None,
-        }
-    }
+    /// The row the selection pill sits on: the open doc, or the open folder; inside folded
+    /// folders, the outermost folded one holding it (`here_row`, #556).
+    fn sidebar_pick(&self) -> Option<String> { self.sidebar_here.clone() }
 
     pub(crate) fn render_folder_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let now = Instant::now();
         let dt = self.folder_drag.last_frame.replace(now).map_or(1. / 120., |last| now.duration_since(last).as_secs_f32().min(0.032));
         self.project_folder_drop();
+        self.update_sidebar_here();
         let rows = self.drag_rows();
         let g = group_gaps(&rows);
         let width = self.sidebar_w(window) - 2. * crate::sidebar::SB_X;
@@ -872,7 +891,7 @@ impl Workspace {
     /// A click on a row. A folder opens its page and unfolds, like a page does;
     /// its chevron (or clicking the folder already shown) only folds and unfolds
     /// it, and ⌥ on the chevron does the same to every folder inside.
-    fn sidebar_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn sidebar_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let on_icon = std::mem::take(&mut self.folder_drag.icon_press) && self.folder_drag.has_children(id);
         let all = std::mem::take(&mut self.folder_drag.icon_alt);
         // A document with children opens; its chevron folds it.
@@ -894,6 +913,8 @@ impl Workspace {
                 // Unfolded again: what was opened in it moves to its latest visit (`HELD`).
                 for f in folders { if opening { crate::folder_page::release_visits(Some(&f)); self.expanded.insert(f); } else { self.expanded.remove(&f); } }
             } else if !self.open_folder(id, window, cx) { return; }
+            // Its own row clicked: opened and unfolded (opening a folder elsewhere leaves the tree, #556).
+            else { self.expanded.insert(id.to_string()); }
             self.folder_drag.kick(id, 3.5);
             cx.notify();
         } else { self.open(id, window, cx); }

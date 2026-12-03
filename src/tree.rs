@@ -137,6 +137,12 @@ pub(crate) fn face(e: &Entry) -> Entry {
         reminders: vec![], links: vec![], note: e.note.clone(), top: e.top.clone() }
 }
 
+/// Of row `id` under the folders `above` (top level first), the row that shows it: the
+/// outermost of them `open` says is folded, else `id` itself.
+pub(crate) fn shown_row<'s>(above: &[&'s str], id: &'s str, open: impl Fn(&str) -> bool) -> &'s str {
+    above.iter().copied().find(|f| !open(f)).unwrap_or(id)
+}
+
 /// The one top-level folder of all `keys` (`None` for one not known, or none at all).
 fn one_top(mut keys: impl Iterator<Item = Option<String>>) -> Option<String> {
     let first = keys.next()??;
@@ -208,10 +214,53 @@ impl Workspace {
         for (f, title, icon) in picks { let e = &mut entries[f]; e.title = title; e.icon = icon; }
     }
 
-    /// Expand the sidebar down to `id`.
+    /// Expand the sidebar down to `id`. Only where the row was just made or changed (renamed,
+    /// imported, created) and for 在侧栏中显示: opening a page leaves the folders as they are (#556).
     pub(crate) fn reveal_in_tree(&mut self, id: &str) {
         let ids: Vec<String> = self.ancestors(id).iter().map(|e| e.id.clone()).collect();
         self.expanded.extend(ids);
+    }
+
+    /// The row the sidebar marks for the open page (the document, else the folder page): its own,
+    /// or, inside folded folders, the outermost folded one holding it (#556).
+    pub(crate) fn here_row(&self) -> Option<String> {
+        let id = match self.view {
+            crate::app::View::Doc => self.row_of(self.current.as_deref()?),
+            crate::app::View::Folder => self.folder_current.clone()?,
+            _ => return None,
+        };
+        let above: Vec<&str> = self.ancestors(&id).iter().map(|e| e.id.as_str()).collect();
+        Some(shown_row(&above, &id, |f| self.expanded.contains(f)).to_string())
+    }
+
+    /// `here_row` for this frame's sidebar, worked out again only when what it reads changed.
+    pub(crate) fn update_sidebar_here(&mut self) {
+        let from = (self.view, self.current.clone(), self.folder_current.clone(), self.entries.generation(), self.expanded.clone());
+        if self.here_from.as_ref() == Some(&from) { return; }
+        self.sidebar_here = self.here_row();
+        self.here_from = Some(from);
+    }
+
+    /// 在侧栏中显示: the open page's row, its folders unfolded, the sidebar shown and
+    /// scrolled to it (after the next layout, which places the rows that just appeared).
+    pub(crate) fn reveal_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = match self.view {
+            crate::app::View::Doc => self.current.as_deref().map(|c| self.row_of(c)),
+            crate::app::View::Folder => self.folder_current.clone(),
+            _ => None,
+        };
+        let Some(id) = id else { return };
+        if self.focus_mode.on() { self.leave_focus(window, cx); }
+        self.set_sidebar(true, cx);
+        self.reveal_in_tree(&id);
+        // Two frames: the first lays out the unfolded rows, the second has measured them.
+        let this = cx.entity().downgrade();
+        window.on_next_frame(move |window, _| window.on_next_frame(move |_, cx| {
+            let _ = this.update(cx, |w, cx| {
+                if let Some(i) = w.tree_rows().iter().position(|(r, _)| *r == id) { w.tree_reveal(i); cx.notify(); }
+            });
+        }));
+        cx.notify();
     }
 
     /// Hand the open document its child pages (for 子页面列表 blocks).
@@ -503,6 +552,19 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::Tree;
+
+    #[test]
+    fn hidden_page_marks_its_outermost_folded_folder() {
+        let open = |set: &'static [&'static str]| move |f: &str| set.contains(&f);
+        let above = ["top", "a", "b"];
+        // every folder above open: the page's own row
+        assert_eq!(super::shown_row(&above, "doc", open(&["top", "a", "b"])), "doc");
+        // b folded: b's row; a folded too: a's, the outermost (b's row isn't shown)
+        assert_eq!(super::shown_row(&above, "doc", open(&["top", "a"])), "b");
+        assert_eq!(super::shown_row(&above, "doc", open(&["top", "b"])), "a");
+        assert_eq!(super::shown_row(&above, "doc", open(&[])), "top");
+        assert_eq!(super::shown_row(&[], "doc", open(&[])), "doc");
+    }
 
     #[test]
     fn move_source_is_one_top_folder() {

@@ -318,11 +318,18 @@ impl ScrollBar {
                     paint_thumb(window, thumb, if sb.solid.get() { solid_tone(tone, a) } else { thumb_tone(tone, a) });
                 }
                 window.on_mouse_event({
-                    let (sb, hitbox) = (sb.clone(), hitbox.clone());
+                    let (sb, hitbox, list) = (sb.clone(), hitbox.clone(), list2.clone());
                     move |ev: &MouseDownEvent, phase, window, cx| {
                         if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left || !hitbox.is_hovered(window) { return; }
-                        // On the thumb: hold it where it was taken; on the bar: centre it there first.
-                        let dy = if ev.position.y >= top && ev.position.y <= top + h { ev.position.y - top } else { h / 2. };
+                        // On the thumb: hold it where it was taken; on the bar: the thumb jumps to centre
+                        // there at once (the press, not the first move after it), then follows the pointer.
+                        let on = ev.position.y >= top && ev.position.y <= top + h;
+                        let dy = if on { ev.position.y - top } else { h / 2. };
+                        if !on {
+                            let travel = (track - h).max(px(1.));
+                            let f = ((ev.position.y - dy - area.top() - px(ends_for(sb.radius.get().0))) / travel).clamp(0., 1.);
+                            list.set_offset(point(list.offset().x, -list.max_offset().y * f));
+                        }
                         sb.grab.set(Some((dy, content, h)));
                         cx.stop_propagation();
                         redraw(view, window, cx);

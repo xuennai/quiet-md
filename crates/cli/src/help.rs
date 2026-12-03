@@ -20,7 +20,7 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet replace DOC#REF [--section] --md TEXT|-
   quiet delete DOC#REF [--section]
   quiet move DOC#REF --after|--before|--into REF [--section]
-  quiet set DOC#REF [--text TEXT] [--done|--undone] [--kind K]
+  quiet set DOC#REF [--text TEXT] [--done|--undone] [--kind K] [--seq-auto|--no-seq-auto]
   quiet rename DOC TITLE | quiet mv DOC FOLDER | quiet rm DOC
   quiet duplicate DOC [TITLE]            a copy beside it (\"TITLE 副本\")
   quiet pin|unpin DOC                    the sidebar's 置顶 list
@@ -78,9 +78,10 @@ each with up to 5 matching blocks and their refs. Default limit 20.
   quiet find 季度 预算 --in 工作"),
     (&["outline"], "quiet outline DOC
 
-The document's rev, size and headings, each with its ref and section size;
-a document without headings lists its top-level blocks instead. Read this
-before reading or editing a long document.
+The document's rev, size and headings, each with its ref, level, seq_auto
+(whether it numbers itself) and section size; a document without headings
+lists its top-level blocks instead. Read this before reading or editing a
+long document.
 
   quiet outline 周报"),
     (&["read", "cat"], "quiet read DOC[#REF] [--section|--no-heading] [--as md|text|xml|json] [--max-chars N]
@@ -96,6 +97,7 @@ characters unless --max-chars says otherwise (0: everything).
 Blocks with ref, kind and text, filtered: --kind text|h1…h9|heading|bullet|
 ordered|todo|code|quote|callout|table|image|board|datatable…, --grep (any
 case), --done / --undone for todos. With #REF, only that block and its children.
+A heading also carries level and seq_auto (whether it numbers itself).
 
   quiet blocks 发布计划 --kind todo --undone"),
     (&["links"], "quiet links DOC
@@ -136,11 +138,16 @@ The block (--section: the heading and its section) replaced by the Markdown."),
     (&["move"], "quiet move DOC#REF --after|--before|--into|--end-of REF | --start | --end [--section]
 
   quiet move 方案#'风险' --section --after '#2~m4qa'"),
-    (&["set"], "quiet set DOC#REF [--text TEXT] [--done|--undone] [--kind text|h1…h6|bullet|ordered|todo|quote|code]
+    (&["set"], "quiet set DOC#REF [--text TEXT] [--done|--undone] [--kind text|h1…h9|bullet|ordered|todo|quote|code]
+      [--seq-auto|--no-seq-auto]
 
-Changes one block in place: its text (inline Markdown), a todo's state, its kind.
+Changes one block in place: its text (inline Markdown), a todo's state, its kind,
+or that a heading numbers itself (--seq-auto, as typing \"1. \" on it does in the
+app; --no-seq-auto turns it off). Only headings take the seq flag, and a
+Markdown page keeps no numbering.
 
-  quiet set 发布计划#'#7~p2ka' --done"),
+  quiet set 发布计划#'#7~p2ka' --done
+  quiet set 周报#'本周进展' --seq-auto"),
     (&["rename"], "quiet rename DOC TITLE
 
 The file follows the title. Mentions in other documents keep working."),

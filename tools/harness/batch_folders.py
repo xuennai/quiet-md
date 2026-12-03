@@ -109,7 +109,11 @@ PICK = "row Project\nwait 600\nrow Sub\nwait 600\nmods shift\nrow Sub\nwait 200\
 
 
 def sidebar():
-    script = PICK + "rrow Alpha\nwait 300\nrow Delete\nwait 400\nshot confirm\nkey enter\nwait 2500\nshot deleted\n"
+    ask = PICK + "rrow Alpha\nwait 300\nrow Delete\nwait 400\nshot confirm\n"
+    # ↩ on a delete's confirmation is 取消 (Radix's AlertDialog focuses Cancel): nothing goes
+    lib, log = run("sidebar-enter", ask + "key enter\nwait 1500\nshot kept\n")
+    assert (lib / "Project" / "Sub" / "Inner.xml").is_file() and (lib / "Project" / "Alpha.xml").is_file(), names(lib / "Project")
+    script = ask + "anchor confirm-ok\nwait 2500\nshot deleted\n"
     lib, log = run("sidebar", script)
     project = lib / "Project"
     assert not (project / "Sub").exists() and not (project / "Alpha.xml").exists(), names(project)

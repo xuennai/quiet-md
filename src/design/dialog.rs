@@ -46,33 +46,22 @@ impl Dialog {
     /// not to; its `AlertDialog` and `CommandDialog` don't.
     pub fn closable(mut self, on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self { self.close = Some(Box::new(on_close)); self }
     /// Holds the keyboard (`DialogFocus`'s handle, key context "Dialog"): the window's keys under it
-    /// no longer reach the editor behind. `escape` cancels, `enter` runs the default button.
+    /// no longer reach the editor behind; Tab and ⇧Tab stay inside. `escape` cancels, `enter` runs the
+    /// default button, unless the keyboard is on a button (that one is clicked).
     pub fn keys(mut self, focus: &DialogFocus, escape: impl Fn(&mut Window, &mut App) + 'static, enter: Option<impl Fn(&mut Window, &mut App) + 'static>) -> Self {
-        self.base = self.base.track_focus(&focus.handle).key_context("Dialog");
+        self.base = super::focus::trap(self.base, &focus.handle).key_context("Dialog");
         self.escape = Some(Box::new(escape));
         self.enter = enter.map(|f| Box::new(f) as Box<dyn Fn(&mut Window, &mut App)>);
         self
     }
 }
 
-/// Where the keyboard goes while a dialog is open (shadcn's focus trap): `sync` it with whether
-/// one is open each time the window draws; on opening it takes the focus from whoever had it, on
-/// closing gives it back (unless something else took it meanwhile, as a page opened by 确定).
-/// The dialog takes it with `Dialog::keys`.
-pub struct DialogFocus { handle: FocusHandle, prev: Option<FocusHandle>, open: bool }
-impl DialogFocus {
-    pub fn new(cx: &mut App) -> Self { DialogFocus { handle: cx.focus_handle(), prev: None, open: false } }
-    pub fn sync(&mut self, open: bool, window: &mut Window, cx: &mut App) {
-        if open == self.open { return }
-        self.open = open;
-        if open {
-            self.prev = window.focused(cx);
-            window.focus(&self.handle, cx);
-        } else if let Some(p) = self.prev.take() && (self.handle.is_focused(window) || window.focused(cx).is_none()) {
-            window.focus(&p, cx);
-        }
-    }
-}
+/// Where the keyboard goes while a dialog is open (shadcn's focus trap): `focus::Scope`, `sync`ed with
+/// whether one is open each time the window draws. Opening, it takes the focus from whoever had it and
+/// gives it to the control marked `focus::autofocus` (the primary button), else the first one;
+/// closing, gives it back (unless something else took it meanwhile, as a page opened by 确定). The
+/// dialog takes it with `Dialog::keys`, which keeps Tab inside.
+pub type DialogFocus = super::focus::Scope;
 
 /// The ✕ of `Dialog::closable`: `Button` ghost `icon-sm` at `top-4 right-4`.
 fn close_button(on_close: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>) -> impl IntoElement {
@@ -96,7 +85,7 @@ impl RenderOnce for Dialog {
                 .children(header).children(children).children(footer)
                 .when_some(close, |d, f| d.relative().child(close_button(f)))
                 .when(escape.is_some() || enter.is_some(), |d| d.on_key_down(move |e, window, cx| {
-                    let f = match e.keystroke.key.as_str() { "escape" => escape.as_ref(), "enter" if !e.keystroke.modifiers.modified() => enter.as_ref(), _ => None };
+                    let f = match e.keystroke.key.as_str() { "escape" => escape.as_ref(), "enter" if !e.keystroke.modifiers.modified() && !super::focus::on_button(window) => enter.as_ref(), _ => None };
                     if let Some(f) = f { cx.stop_propagation(); f(window, cx); }
                 }))
         });

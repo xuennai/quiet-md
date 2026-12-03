@@ -23,14 +23,14 @@
 <p>可以按顺序读，也可以直接跳到需要的那一篇。在侧栏里，它们分在“{{folder:documents}}”“{{folder:markdown-files}}”“{{folder:boards-folder}}”“{{folder:data-tables-folder}}”和“{{folder:everyday}}”几个文件夹中；“{{folder:markdown-files}}”“{{folder:boards-folder}}”“{{folder:data-tables-folder}}”里各放着一个可以动手试的真实文件。</p>
 <table><colgroup><col width="300"/><col width="390"/></colgroup><thead><tr><th><p>指南</p></th><th><p>你会学到</p></th></tr></thead><tbody>
 <tr><td><p>{{doc:writing}}</p></td><td><p>标题、文字样式、颜色、链接、列表、任务、引用、高亮块、提醒和按钮</p></td></tr>
-<tr><td><p>{{doc:tables}}</p></td><td><p>表格、分栏、代码块和 LaTeX 公式</p></td></tr>
+<tr><td><p>{{doc:tables}}</p></td><td><p>表格和表格标题、分栏、代码块、Mermaid 图和 LaTeX 公式</p></td></tr>
 <tr><td><p>{{doc:media}}</p></td><td><p>图片、裁剪、附件、文档图标和封面</p></td></tr>
-<tr><td><p>{{doc:markdown}}</p></td><td><p>原位编辑 Markdown 文件、Markdown 快捷写法和导出 Markdown</p></td></tr>
+<tr><td><p>{{doc:markdown}}</p></td><td><p>原位编辑 Markdown 文件、和 Obsidian 共用一个库、Markdown 快捷写法、导出和转换格式</p></td></tr>
 <tr><td><p>{{doc:boards}}</p></td><td><p>在画板上画图形、连接箭头、便签和草图</p></td></tr>
 <tr><td><p>{{doc:data-tables}}</p></td><td><p>带类型字段的记录、筛选、排序和分组</p></td></tr>
-<tr><td><p>{{doc:organize}}</p></td><td><p>文件夹、置顶、反向链接、搜索、阅读模式和回收站</p></td></tr>
-<tr><td><p>{{doc:data}}</p></td><td><p>导入、导出、打印、备份和迁移文档</p></td></tr>
-<tr><td><p>{{doc:personalize}}</p></td><td><p>主题、自定义 CSS、快捷键、快速笔记和界面语言</p></td></tr>
+<tr><td><p>{{doc:organize}}</p></td><td><p>文件夹、排序、置顶、反向链接、后退与前进、搜索、阅读模式、专注写作和回收站</p></td></tr>
+<tr><td><p>{{doc:data}}</p></td><td><p>导入（包括从其他应用导入）、导出、打印、备份和迁移文档</p></td></tr>
+<tr><td><p>{{doc:personalize}}</p></td><td><p>主题、自定义 CSS、快捷键、快速笔记、Vim 编辑模式、软件更新和界面语言</p></td></tr>
 </tbody></table>
 <p>Quiet 的新版本可能带来更新过的指南。在 设置 › 关于 中点“导入最新的开始指南”，会把它放进一个新文件夹，这些指南和你的文档保持不变。</p>
 <h1>值得记住的快捷键</h1>
@@ -41,6 +41,7 @@
 <tr><td><p><code>⌘ K</code></p></td><td><p>添加或编辑链接</p></td></tr>
 <tr><td><p><code>Tab</code> / <code>⇧ Tab</code></p></td><td><p>缩进 / 取消缩进</p></td></tr>
 <tr><td><p><code>⌘ Z</code> / <code>⌘ ⇧ Z</code></p></td><td><p>撤销 / 重做</p></td></tr>
+<tr><td><p><code>⌘ [</code> / <code>⌘ ]</code></p></td><td><p>后退 / 前进到打开过的文档</p></td></tr>
 <tr><td><p><code>⌘ ⌥ B</code> / <code>⌘ /</code></p></td><td><p>展开或收起侧栏 / 查看快捷键</p></td></tr>
 </tbody></table>
 <h1>笔记完全属于你</h1>

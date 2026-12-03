@@ -47,7 +47,7 @@ fn read() -> Value {
 fn write(v: &Value) {
     let Some(path) = file() else { return };
     if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let tmp = path.with_extension(format!("tmp{}", fdl_core::vfs::process_id()));
     if std::fs::write(&tmp, serde_json::to_vec_pretty(v).unwrap_or_default()).is_ok() { let _ = std::fs::rename(&tmp, &path); }
 }
 

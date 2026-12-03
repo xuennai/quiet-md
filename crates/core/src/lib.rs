@@ -2,6 +2,9 @@
 //! reading and writing, the editing core with undo, the library on disk,
 //! and Markdown / HTML import plus Markdown export.
 
+// std calls that panic in a browser (clippy.toml); natively web_time is std, so only here.
+#![cfg_attr(target_family = "wasm", deny(clippy::disallowed_methods))]
+
 pub mod app_url;
 pub mod block_ref;
 pub mod board;

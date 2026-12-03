@@ -1,0 +1,9 @@
+# Calls that panic on wasm32-unknown-unknown (the website's demo, web/README.md).
+# Enforced only when linting for wasm32: natively web_time re-exports std, so the
+# workspace allows the lint and core's lib.rs and main.rs deny it on wasm32.
+disallowed-methods = [
+  { path = "std::time::Instant::now", reason = "panics in a browser: use web_time::Instant" },
+  { path = "std::time::SystemTime::now", reason = "panics in a browser: use web_time::SystemTime" },
+  { path = "std::env::temp_dir", reason = "no temp dir in a browser: use fdl_core::vfs::temp_dir" },
+  { path = "std::process::id", reason = "no process in a browser: use fdl_core::vfs::process_id" },
+]

@@ -61,7 +61,7 @@ quiet insert DOC [--after|--before|--into|--end-of REF | --start | --end] --md T
 quiet replace DOC#REF [--section] --md TEXT|-
 quiet delete DOC#REF [--section]
 quiet move DOC#REF --after|--before|--into|--end-of REF | --start | --end [--section]
-quiet set DOC#REF [--text TEXT] [--done|--undone] [--kind text|h1..h6|bullet|ordered|todo|quote|code]
+quiet set DOC#REF [--text TEXT] [--done|--undone] [--kind text|h1..h9|bullet|ordered|todo|quote|code] [--seq-auto|--no-seq-auto]
 quiet rename DOC TITLE
 quiet mv DOC FOLDER          (within the document's top folder; its name alone: its top)
 quiet rm DOC                 to the trash (kept 30 days)
@@ -132,6 +132,13 @@ parsing).
 Kinds of blocks: text, h1…h9, bullet, ordered, todo, code, quote, callout,
 divider, image, table, grid, column, file, board, datatable, countdown,
 subpages, raw:TAG (kept verbatim).
+
+**Heading auto-numbering.** A heading can number itself (`seq="auto"`; typing
+`1. ` on it in the app turns this on). Blocks and outline JSON say so as
+`seq_auto: true|false`; `quiet set DOC#REF --seq-auto` turns it on and
+`--no-seq-auto` turns it off. A heading made by `insert` (`# …`) or
+`set --kind h1..h9` starts with it off: set the flag in a second call. A
+Markdown page cannot keep heading numbering.
 
 **数据库.** Rows have lasting ids (`r12`). Values are text as the app shows
 them and are written as if pasted: numbers, dates, `true`/`false` for
@@ -204,8 +211,8 @@ Top-level `await` and `return` work; a returned value is printed. `help()` and
 - `lib.trash()` → `[{id, title, folder, deleted}]`; `lib.untrash(name)`
 - `lib.call(op, args)` → any operation, as `quiet call`; `load` is the one `lib.doc` uses (a document's path, title, rev… loaded into the script). It used to be called `open`, a name that still works for one more version, with a warning; `quiet open` is something else: it shows a document in the app
 - `doc.path`, `doc.title`, `doc.kind`, `doc.rev`, `doc.block_count`
-- `doc.outline()` → `{headings: [{ref, level, text, chars}], top?, chars, …}`
-- `doc.blocks({kind, grep, done, within})` → `[{ref, id, kind, text, depth, level?, done?, children?}]`
+- `doc.outline()` → `{headings: [{ref, level, seq_auto, text, chars}], top?, chars, …}`
+- `doc.blocks({kind, grep, done, within})` → `[{ref, id, kind, text, depth, level?, seq_auto?, done?, children?}]`
 - `doc.block(ref)`, `doc.section(ref)` → block objects
 - `doc.markdown(ref?, {section, heading})`, `doc.text(ref?, {section, heading})` → string (whole, uncut; `heading: false` leaves the section's heading out)
 - `doc.insert(md, where)` → `[{ref, id}]`; where: `"start"`, `"end"` (default), `{after: ref}`, `{before: ref}`, `{into: ref}` (as last child), `{endOf: heading}` (end of its section)

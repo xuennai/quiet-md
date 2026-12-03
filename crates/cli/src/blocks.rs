@@ -59,7 +59,7 @@ pub fn block_json(it: &Item) -> Value {
     let b = it.block;
     let mut v = json!({ "ref": pin(it), "id": id_of(b.id), "kind": kind_name(&b.kind), "depth": it.path.len() - 1, "text": text_of(b) });
     match &b.kind {
-        BlockKind::Heading { level, .. } => { v["level"] = json!(level); }
+        BlockKind::Heading { level, seq_auto } => { v["level"] = json!(level); v["seq_auto"] = json!(seq_auto); }
         BlockKind::Todo { done } => { v["done"] = json!(done); }
         BlockKind::Code { lang, .. } if !lang.is_empty() => { v["lang"] = json!(lang); }
         BlockKind::Image { src, .. } => { v["src"] = json!(src); }

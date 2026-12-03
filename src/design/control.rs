@@ -102,15 +102,18 @@ fn track_h(nominal: f32, thumb: f32, s: f32) -> f32 {
 /// A segmented control's track (`TabsList`: `muted`, `rounded-lg`, p-[3px], h-9); its segments are
 /// `Segment`s.
 #[derive(IntoElement)]
-pub struct Segmented { base: Div }
+pub struct Segmented { base: Div, name: Option<ElementId> }
 impl Styled for Segmented { fn style(&mut self) -> &mut StyleRefinement { self.base.style() } }
 impl ParentElement for Segmented { fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) { self.base.extend(elements) } }
 impl Default for Segmented { fn default() -> Self { Self::new() } }
 impl Segmented {
-    pub fn new() -> Self { Segmented { base: div() } }
+    pub fn new() -> Self { Segmented { base: div(), name: None } }
+    /// One tab stop for the track, the arrows moving the pick (Radix's `Tabs`, `focus::Roving`);
+    /// needs a name unique among its siblings.
+    pub fn named(mut self, id: impl Into<ElementId>) -> Self { self.name = Some(id.into()); self }
     /// A track of `opts` with `picked` raised, each segment `(id, i)`.
     pub fn of(id: &'static str, opts: &[&str], picked: usize) -> Self {
-        let mut t = Self::new();
+        let mut t = Self::new().named(id);
         for (i, o) in opts.iter().enumerate() { t = t.child(Segment::new((id, i), o.to_string()).selected(i == picked)); }
         t
     }
@@ -122,7 +125,7 @@ impl RenderOnce for Segmented {
         let caller = std::mem::take(d.style());
         let mut d = d.flex_none().h(px(g.seg_h)).p(px(g.seg_pad)).rounded(px(g.seg_r)).bg(color::muted()).flex().items_center();
         d.style().refine(&caller);
-        d
+        match self.name { Some(id) => super::focus::Roving::new(id, d).picks().into_any_element(), None => d.into_any_element() }
     }
 }
 
@@ -130,20 +133,30 @@ impl RenderOnce for Segmented {
 /// border; `foreground/60`, `muted-foreground` in the dark, `foreground` under the pointer). Picked:
 /// `background` with shadow-sm and `foreground`; in the dark `input/30` on an `input` border.
 #[derive(IntoElement)]
-pub struct Segment { base: Stateful<Div>, label: SharedString, icon: Option<SharedString>, selected: bool, disabled: bool }
+pub struct Segment { base: Stateful<Div>, label: SharedString, icon: Option<SharedString>, selected: bool, disabled: bool, pick: Option<super::focus::Pick> }
 element!(Segment);
 impl Segment {
-    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self { Segment { base: div().id(id), label: label.into(), icon: None, selected: false, disabled: false } }
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self { Segment { base: div().id(id), label: label.into(), icon: None, selected: false, disabled: false, pick: None } }
+    /// Its click, which the arrow keys also run when they move onto it in a named track.
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        let f: super::focus::Pick = std::rc::Rc::new(f);
+        let g = f.clone();
+        self.base = self.base.on_click(move |ev, window, cx| g(ev, window, cx));
+        self.pick = Some(f);
+        self
+    }
     pub fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
     /// A glyph before the label; with an empty label, an icon-only segment (a view switch).
     pub fn icon(mut self, name: impl Into<SharedString>) -> Self { self.icon = Some(name.into()); self }
     pub fn selected(mut self, on: bool) -> Self { self.selected = on; self }
 }
 impl RenderOnce for Segment {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (g, on, t, ic, off, dark) = (geo(), self.selected, self.label, self.icon, self.disabled, crate::theme::dark());
         let fg = if on { color::foreground() } else if dark { color::muted_foreground() } else { super::alpha(color::foreground(), 0.6) };
+        let pick = self.pick;
         under(self.base, |d| {
+            let d = super::focus::member(d, g.button_r, on, off, pick, window, cx);
             let d = d.flex_1().h(px(g.seg_h - 2. * g.seg_pad - 1.)).px(px(8.)).flex().items_center().justify_center().gap(px(6.)).rounded(px(g.button_r)).border_1().border_color(gpui::transparent_black())
                 .whitespace_nowrap().text_size(px(g.text)).text_color(fg).when(off, |d| d.opacity(0.5)).when(!off, |d| d.cursor_pointer())
                 .when_some(ic, |d, n| d.child(icon(&n, 16., fg))).when(!t.is_empty(), |d| d.child(label(t)));
@@ -200,18 +213,44 @@ impl RenderOnce for Swatch {
 /// It only draws (`value` 0–1); the caller turns presses and drags on it into a value. `mixed`: no
 /// value to show (a selection that differs), so no range.
 #[derive(IntoElement)]
-pub struct Slider { base: Stateful<Div>, value: f32, mixed: bool, disabled: bool }
+pub struct Slider { base: Stateful<Div>, value: f32, mixed: bool, disabled: bool, keys: Option<(f32, SliderChange)> }
+/// What a slider's keys set it to (0–1).
+pub type SliderChange = std::rc::Rc<dyn Fn(f32, &mut Window, &mut App)>;
 element!(Slider);
 impl Slider {
-    pub fn new(id: impl Into<ElementId>, value: f32) -> Self { Slider { base: div().id(id), value: value.clamp(0., 1.), mixed: false, disabled: false } }
+    pub fn new(id: impl Into<ElementId>, value: f32) -> Self { Slider { base: div().id(id), value: value.clamp(0., 1.), mixed: false, disabled: false, keys: None } }
     pub fn mixed(mut self, on: bool) -> Self { self.mixed = on; self }
     pub fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
+    /// The keyboard (Radix's Slider): in the tab order, the ring round the thumb; ← ↓ and → ↑ move
+    /// it by `step`, Page Down / Up by ten steps, Home and End to the ends; `f` gets the new value.
+    pub fn keys(mut self, step: f32, f: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self { self.keys = Some((step, std::rc::Rc::new(f))); self }
+}
+
+/// Where `key` moves a slider at `v` by `step` (0–1), or none for another key.
+pub fn slider_step(v: f32, step: f32, key: &str) -> Option<f32> {
+    let to = match key { "right" | "up" => v + step, "left" | "down" => v - step, "pageup" => v + 10. * step, "pagedown" => v - 10. * step, "home" => 0., "end" => 1., _ => return None };
+    // whole steps from 0, so a run of keys doesn't drift
+    Some(((to / step).round() * step).clamp(0., 1.))
 }
 /// The thumb's size, for a caller turning a pointer's x into a value.
 pub const SLIDER_THUMB: f32 = 16.;
 impl RenderOnce for Slider {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (v, mixed, off) = (self.value, self.mixed, self.disabled);
+        // the keys: the box takes the focus, the thumb shows the ring
+        let mut ringed = false;
+        if let (Some((step, f)), false) = (self.keys.take(), off) && let Some(id) = self.base.interactivity().element_id.clone() {
+            let h = super::focus::handle(&id, window, cx);
+            ringed = super::focus::showing(&id, window, cx);
+            self.base = self.base.track_focus(&h).key_context("Slider")
+                .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                    if ev.keystroke.modifiers.modified() { return }
+                    let Some(to) = slider_step(v, step, ev.keystroke.key.as_str()) else { return };
+                    f(to, window, cx);
+                    super::focus::show(window);
+                    cx.stop_propagation();
+                });
+        }
         let t = SLIDER_THUMB;
         let halo = BoxShadow { color: color::focus_ring(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(4.), inset: false };
         let mut thumb_sh = shadow::sm();
@@ -223,12 +262,23 @@ impl RenderOnce for Slider {
                 .when(!mixed, |d| d.child(div().h_full().w(relative(v)).bg(color::primary()))))
             // the thumb's centre runs from half a thumb in to half a thumb short of the end
             .child(div().absolute().top_0().left(relative(v)).ml(px(-t * v)).size(px(t)).rounded_full().border_1().border_color(color::primary()).bg(color::background())
-                .shadow(std::mem::take(&mut thumb_sh)).when(!off, |d| d.group_hover(group, move |s| s.shadow(hover_sh.clone())))))
+                .shadow(std::mem::take(&mut thumb_sh)).when(!off, |d| d.group_hover(group, move |s| s.shadow(hover_sh.clone())))
+                .when(ringed, |d| d.child(super::focus::ring(t / 2.)))))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn slider_keys_step() {
+        use super::slider_step;
+        assert_eq!(slider_step(0.4, 0.1, "right"), Some(0.5));
+        assert_eq!(slider_step(0.0, 0.1, "left"), Some(0.0));
+        assert_eq!(slider_step(0.95, 0.1, "pageup"), Some(1.0));
+        assert_eq!(slider_step(0.4, 0.1, "end"), Some(1.0));
+        assert_eq!(slider_step(0.4, 0.1, "x"), None);
+    }
+
     #[test]
     fn switch_thumb_sits_level() {
         for s in [1., 1.25, 1.5, 1.75, 2., 2.5, 3.] {

@@ -75,6 +75,13 @@ pub(crate) fn sub_item(id: &'static str, label: &'static str) -> MenuItem {
 
 fn divider() -> MenuSeparator { MenuSeparator::new() }
 
+/// `f` on this window's workspace, for what a component calls without a view at hand (a keyboard
+/// menu's `close`: `Popover::keyboard`).
+pub(crate) fn on_ws(cx: &Context<Workspace>, f: impl Fn(&mut Workspace, &mut Context<Workspace>) + 'static) -> impl Fn(&mut Window, &mut App) + 'static {
+    let ws = cx.entity().downgrade();
+    move |_, cx| { let _ = ws.update(cx, |w, cx| f(w, cx)); }
+}
+
 impl Workspace {
     fn close_doc_menu(&mut self, cx: &mut Context<Self>) {
         self.doc_menu = false;
@@ -213,7 +220,7 @@ impl Workspace {
         }
         if writers.is_empty() { return; }
         let Some(task_guard) = self.store.begin_file_task() else { return };
-        let keys = self.sidebar_keys(window);
+        let keys = self.sidebar_keys(window, cx);
         let task = cx.background_executor().spawn(async move {
             let (mut made, mut errors, mut changes, mut listed) = (vec![], vec![], vec![], vec![]);
             for (key, n, mut writer, jobs) in writers {
@@ -255,7 +262,7 @@ impl Workspace {
                 }
                 // the copy is on disk and the window's: the task is over, so opening it (`save_before`) isn't held back
                 drop(task_guard);
-                if open && let [new] = &made[..] { w.open_beside(new, keys, window, cx); }
+                if open && let [new] = &made[..] { w.reveal_in_tree(new); w.open_beside(new, keys, window, cx); }
                 cx.notify();
             });
         }).detach();
@@ -308,8 +315,11 @@ impl Workspace {
         let list = items(page, child);
         let child_id = id.clone();
         let window_id = id.clone();
+        // → opens a row's submenu from the keyboard, as the pointer resting on it does
+        let open_sub = |s: DocSub| on_ws(cx, move |w, cx| { w.doc_sub = Some(s); cx.notify(); });
         let mut menu = Popover::new("doc-menu")
             .menu()
+            .keyboard(on_ws(cx, |w, cx| w.close_doc_menu(cx)))
             .w(px(MENU_W))
             .on_mouse_down_out(cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
                 if sub_bounds.get().is_none_or(|b| !b.contains(&ev.position)) {
@@ -322,6 +332,7 @@ impl Workspace {
                 Item::Rule => divider().into_any_element(),
                 Item::Width => menu_item("dm-width", "page-width", crate::settings::text("页宽设置"), true, sub == Some(DocSub::Width))
                     .child(record_row("dm-width"))
+                    .opens(open_sub(DocSub::Width))
                     .on_hover(hover_sub(Some(DocSub::Width))).into_any_element(),
                 // switch rows keep the menu open (`MenuItem::switch`): the click flips, nothing else
                 Item::Read => menu_item("dm-read", "eye-open", crate::settings::text("阅读模式"), false, false)
@@ -384,6 +395,7 @@ impl Workspace {
                     .on_click(cx.listener(move |w, _, window, cx| w.duplicate_doc(&dup_id, window, cx))).into_any_element(),
                 Item::Download => menu_item("dm-download", "export", crate::settings::text("下载为"), true, sub == Some(DocSub::Download))
                     .child(record_row("dm-download"))
+                    .opens(open_sub(DocSub::Download))
                     .on_hover(hover_sub(Some(DocSub::Download))).into_any_element(),
                 Item::CopyMd => menu_item("dm-copy-md", "doc-md", crate::settings::text("复制为 Markdown"), false, false)
                     .on_hover(hover_sub(None))
@@ -435,9 +447,11 @@ impl Workspace {
             let record = record.clone();
             canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {}).absolute().inset_0()
         };
+        let ws = cx.entity().downgrade();
+        let shut_sub = move || { let ws = ws.clone(); move |_: &mut Window, cx: &mut App| { let _ = ws.update(cx, |w, cx| { w.doc_sub = None; cx.notify(); }); } };
         let sub_el = match sub {
             // each levels its first item with its row, where the row was last painted
-            Some(DocSub::Width) => row_top("dm-width").map(|top| (top - PAD, self.width_panel(width, cx).submenu().child(recorder()).into_any_element())),
+            Some(DocSub::Width) => row_top("dm-width").map(|top| (top - PAD, self.width_panel(width, cx).submenu().keyboard(shut_sub()).child(recorder()).into_any_element())),
             // Level the submenu's first item with 下载为.
             Some(DocSub::Download) => row_top("dm-download").map(|top| (
                 top - PAD,
@@ -446,6 +460,7 @@ impl Workspace {
                     Popover::new("dm-download-menu")
                         .menu()
                         .submenu()
+                        .keyboard(shut_sub())
                         .w(px(crate::design::menu_w::SM))
                         .child(recorder())
                         .when(crate::printing::SUPPORTED, |d| d.child(sub_item("dm-pdf", "PDF").on_click(cx.listener(move |w, _, window, cx| w.export_pdf(&pdf, window, cx)))))
@@ -516,7 +531,15 @@ impl Workspace {
                 )
                 .on_click(cx.listener(move |ws, _, _, cx| ws.set_page_width(w, cx)))
         };
+        // ← → pick the width before or after (a radio group's arrows: the pick follows the keys)
+        let order = [PageWidth::Standard, PageWidth::Wide, PageWidth::Full];
+        let at = order.iter().position(|w| *w == current).unwrap_or(0);
         Popover::new("dm-width-panel")
+            .on_key_down(cx.listener(move |ws, ev: &KeyDownEvent, _, cx| {
+                let to = match ev.keystroke.key.as_str() { "left" | "up" => at.checked_sub(1), "right" | "down" => (at + 1 < order.len()).then_some(at + 1), _ => return };
+                if let Some(i) = to { ws.set_page_width(order[i], cx); }
+                cx.stop_propagation();
+            }))
             .relative()
             .min_w(px(238.))
             .p(px(16.))

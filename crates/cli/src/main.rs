@@ -39,7 +39,7 @@ pub struct Args {
     flags: Vec<String>,
 }
 
-const FLAGS: &[&str] = &["force", "json", "dry-run", "section", "no-heading", "recursive", "done", "undone", "markdown", "start", "end", "help", "version", "replace", "full", "any", "create-fields", "two-way", "single", "stats", "open", "trash"];
+const FLAGS: &[&str] = &["force", "json", "dry-run", "section", "no-heading", "recursive", "done", "undone", "markdown", "start", "end", "help", "version", "replace", "full", "any", "create-fields", "two-way", "single", "stats", "open", "trash", "seq-auto", "no-seq-auto"];
 
 pub fn parse(raw: Vec<String>) -> R<Args> {
     let a = parse_as(raw.clone(), false)?;
@@ -99,6 +99,21 @@ impl Input {
 
 /// `--done` / `--undone`.
 fn done(a: &Args) -> Option<bool> { if a.has("done") { Some(true) } else if a.has("undone") { Some(false) } else { None } }
+
+/// `--seq-auto` / `--no-seq-auto` (also `--seq-auto=true|false`): whether a heading numbers itself.
+fn seq_auto(a: &Args) -> R<Option<bool>> {
+    if a.get("no-seq-auto").is_some() { return Err(fail("usage", "--no-seq-auto takes no value").hint("write --no-seq-auto alone, or --seq-auto=false")); }
+    let value = match a.get("seq-auto") {
+        None => None,
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        Some(x) => return Err(fail("usage", format!("--seq-auto={x}: write true or false, or use the flag alone"))),
+    };
+    let on = a.has("seq-auto") || value == Some(true);
+    let off = a.has("no-seq-auto") || value == Some(false);
+    if on && off { return Err(fail("usage", "--seq-auto and --no-seq-auto contradict each other").hint("give one of them")); }
+    Ok(if on { Some(true) } else if off { Some(false) } else { None })
+}
 
 fn put(v: &mut Value, k: &str, x: Option<impl Into<Value>>) { if let Some(x) = x { v[k] = x.into(); } }
 
@@ -308,7 +323,7 @@ fn to_calls(cmd: &str, a: &mut Args, input: &mut Input) -> R<(Vec<(String, Value
         ("replace", _) => { with_doc(&mut v, true)?; v["md"] = json!(input.value(a, "md")?.ok_or_else(|| fail("usage", "replace needs --md TEXT (or --md - to read stdin)"))?); "replace" }
         ("delete", _) => { with_doc(&mut v, true)?; "remove" }
         ("move", _) => { with_doc(&mut v, true)?; place(&mut v); "move" }
-        ("set", _) => { with_doc(&mut v, true)?; put(&mut v, "text", input.value(a, "text")?); put(&mut v, "kind", a.get("kind")); put(&mut v, "done", done(a)); "set" }
+        ("set", _) => { with_doc(&mut v, true)?; put(&mut v, "text", input.value(a, "text")?); put(&mut v, "kind", a.get("kind")); put(&mut v, "done", done(a)); put(&mut v, "seq_auto", seq_auto(a)?); "set" }
         ("rename", _) => { with_doc(&mut v, false)?; v["title"] = json!(a.nth(1, "the new title")?); "rename" }
         ("mv", _) => { with_doc(&mut v, false)?; v["folder"] = json!(a.nth(1, "a folder (/ for the top)")?); "mv" }
         ("rm", _) => { with_doc(&mut v, false)?; "trash" }
@@ -349,6 +364,9 @@ pub fn execute(raw: Vec<String>, mut input: Input, out: &mut String) -> R<()> {
         return Ok(());
     }
     let cmd = a.pos.remove(0);
+    if cmd != "set" && (a.has("seq-auto") || a.has("no-seq-auto") || a.get("seq-auto").is_some() || a.get("no-seq-auto").is_some()) {
+        return Err(fail("usage", "--seq-auto / --no-seq-auto apply to `quiet set` only").hint("quiet set DOC#REF --seq-auto turns a heading's numbering on"));
+    }
     match cmd.as_str() {
         "help" => { *out += &help::of(a.pos.first().map(String::as_str))?; return Ok(()); }
         // `guide import`: a write like the others, below.

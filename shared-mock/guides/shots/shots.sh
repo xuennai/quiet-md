@@ -13,8 +13,8 @@ work=$(mktemp -d /tmp/quiet-shots.XXXXXX)
 compose() { /usr/bin/python3 $here/compose.py "$@"; }
 ver=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 # Under QUIET_MD_HOME the settings live in the library's .quiet (Store::settings_dir);
-# seen_version: no 已更新到 card over the sidebar.
-prefs() { mkdir -p "$1/.quiet"; printf '{"english":true%s,"seen_version":"%s"}\n' "$2" "$ver" > "$1/.quiet/preferences.json"; printf '{"sidebar_width":240}\n' > "$1/.quiet/settings.json"; }
+# seen_version: no 已更新到 card over the sidebar; light whatever this Mac's appearance is.
+prefs() { mkdir -p "$1/.quiet"; printf '{"english":true%s,"appearance":"light","seen_version":"%s"}\n' "$2" "$ver" > "$1/.quiet/preferences.json"; printf '{"sidebar_width":240}\n' > "$1/.quiet/settings.json"; }
 python3 shared-mock/guides/build.py "$work/lib" >/dev/null
 prefs "$work/lib" ',"theme":"feishu","feishu":true'
 # The copy is named as a new library's folder is, so the sidebar's heading reads Quiet Notes, not lib.

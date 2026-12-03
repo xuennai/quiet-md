@@ -1,7 +1,8 @@
 name: CI
 
-# Pushes check Linux and the Windows cfg. PRs, nightlies and the full manual
-# run validate native builds and packages across platforms.
+# Pushes to main run only the quick job (clippy for Linux, the Windows cfg and the web build, a few
+# minutes). The full jobs (tests, packages, self-tests on macOS, Windows and Linux)
+# run on pull requests, every night and on workflow_dispatch (run it before a release).
 on:
   push:
     branches: [main]
@@ -57,6 +58,10 @@ jobs:
           # Type-checks the cfg(windows) code without a Windows runner; it never links.
           - name: Windows cfg clippy
             target: x86_64-pc-windows-gnu
+          # The website's demo builds the app for wasm32 (web/README.md). No -D warnings: code the web build
+          # leaves unused would warn; clippy.toml's panicking std calls are denied in source for wasm32.
+          - name: Web wasm32 clippy
+            target: wasm32-unknown-unknown
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,7 +70,8 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          if [ "${{ matrix.target }}" = x86_64-pc-windows-gnu ]; then sudo apt-get install -y gcc-mingw-w64-x86-64
+          if [ "${{ matrix.target }}" = wasm32-unknown-unknown ]; then :
+          elif [ "${{ matrix.target }}" = x86_64-pc-windows-gnu ]; then sudo apt-get install -y gcc-mingw-w64-x86-64
           else sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libx11-xcb-dev libvulkan-dev libssl-dev; fi
           rustup target add ${{ matrix.target }}
 
@@ -78,6 +84,7 @@ jobs:
       # Debug profile: only type-checks and lints, so it is much faster than check.py's release clippy.
       - name: Clippy
         run: |
+          if [ "${{ matrix.target }}" = wasm32-unknown-unknown ]; then cargo clippy --locked --target wasm32-unknown-unknown --bin quiet_md; exit; fi
           cargo clippy --workspace --locked --all-targets --target ${{ matrix.target }} -- -D warnings
           cargo clippy --workspace --locked --all-targets --target ${{ matrix.target }} --features devtools -- -D warnings
 

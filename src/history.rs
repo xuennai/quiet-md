@@ -506,7 +506,7 @@ impl Workspace {
             .child(div().flex().items_center().gap(px(8.))
                 .child(div().flex_1().text_size(px(15.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).child(crate::settings::tr("版本历史", "Version history")))
                 .child(Button::ghost("history-close").sized(ButtonSize::Xs).icon("x").on_click(cx.listener(|w, _, _, cx| w.close_history(cx)))))
-            .child(Segmented::new()
+            .child(Segmented::new().named("history-tabs")
                 .child(tab("history-all", crate::localized_format!("全部 {}", "All {}", h.versions.len()), !h.named_only)
                     .on_click(cx.listener(|w, _, _, cx| if w.history.as_ref().is_some_and(|h| h.named_only) { w.toggle_history_named(cx) })))
                 .child(tab("history-named", crate::localized_format!("已命名 {}", "Named {}", count), h.named_only)

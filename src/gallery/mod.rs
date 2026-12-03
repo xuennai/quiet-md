@@ -219,6 +219,8 @@ impl Element for Scheme {
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::design::menu::set_viewport(window);
+        // the panel has the keys when nothing in it does (Tab starts from here, `focus::root`)
+        if window.focused(cx).is_none() { window.focus(&self.focus, cx); }
         // the inputs' colours follow the theme
         for e in self.inputs.all() { e.update(cx, |t, _| { t.color = color::foreground(); t.placeholder_color = color::placeholder(); }); }
         let dark = crate::theme::dark();
@@ -258,7 +260,7 @@ impl Render for Gallery {
                 .child(div().text_size(px(13.)).text_color(color::muted_foreground()).child(note)))
             .child(body));
         let toast = self.toast.as_ref().map(|(s, _)| div().absolute().bottom(px(24.)).left_0().right_0().flex().justify_center().child(Toast::new(ToastTone::Success, s.clone())));
-        div().track_focus(&self.focus).key_context("Gallery").relative().size_full().flex().flex_col().bg(color::background()).font_family(crate::theme::ui_family()).text_color(color::foreground())
+        crate::design::focus::root(div().track_focus(&self.focus).key_context("Gallery")).relative().size_full().flex().flex_col().bg(color::background()).font_family(crate::theme::ui_family()).text_color(color::foreground())
             .on_key_down(cx.listener(|g, e: &KeyDownEvent, _, cx| if e.keystroke.key == "escape" {
                 // the open menu or dialog (Esc on the toasts closes the front one there)
                 g.open = None; g.dialog = None; cx.notify();
