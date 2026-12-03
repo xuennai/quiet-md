@@ -325,7 +325,7 @@ impl Writer<'_> {
             }
             BlockKind::Divider => "---".into(),
             BlockKind::Image { src, caption, width, height, link, .. } if self.opts.in_place && (link.is_some() || height.is_some() || b.align == Align::Right) => {
-                let attr = html_attr;
+                let attr = crate::clip_html::esc;
                 let alt = caption.as_deref().filter(|c| !c.is_empty()).map(|c| format!(" alt=\"{}\"", attr(c))).unwrap_or_default();
                 let w = width.map(|w| format!(" width=\"{w}\"")).unwrap_or_default();
                 let h = height.map(|h| format!(" height=\"{h}\"")).unwrap_or_default();
@@ -347,7 +347,7 @@ impl Writer<'_> {
                 format!("![{}|{}]({})", escape(caption.as_deref().unwrap_or_default()), w.round(), link_target(&self.keep(src, true)))
             }
             BlockKind::Image { src, caption, width: Some(w), .. } if self.opts.in_place => {
-                let attr = html_attr;
+                let attr = crate::clip_html::esc;
                 let alt = caption.as_deref().filter(|c| !c.is_empty()).map(|c| format!(" alt=\"{}\"", attr(c))).unwrap_or_default();
                 format!("<img src=\"{}\"{alt} width=\"{}\">", attr(&self.keep(src, true)), w.round())
             }
@@ -611,8 +611,6 @@ fn from_dir(dir: &Path, src: &str) -> PathBuf {
         if s.contains('\\') && !path.fs_exists() { crate::paths::resolve(&s, dir) } else { path }
     })
 }
-
-fn html_attr(s: &str) -> String { s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;") }
 
 fn link_target(s: &str) -> String {
     s.replace(' ', "%20").replace('(', "%28").replace(')', "%29")
@@ -1707,7 +1705,7 @@ pub enum MdHighlight {
 /// Tokenize raw Markdown into ordered highlight spans using CommonMark + GFM (`pulldown-cmark`).
 /// Inner/specific spans come before outer container spans so the first matching span wins.
 pub fn highlight_spans(text: &str) -> Vec<MdHighlight> {
-    use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag};
+    use pulldown_cmark::{CodeBlockKind, Event, LinkType, Parser, Tag};
 
     let mut inner: Vec<MdHighlight> = vec![];
     let mut mid: Vec<MdHighlight> = vec![];
@@ -1756,14 +1754,7 @@ pub fn highlight_spans(text: &str) -> Vec<MdHighlight> {
     }
 
     // 2. CommonMark + GFM AST via pulldown-cmark
-    let opts = Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TABLES
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_MATH
-        | Options::ENABLE_WIKILINKS
-        | Options::ENABLE_DEFINITION_LIST;
-    for (event, rel) in Parser::new_ext(body, opts).into_offset_iter() {
+    for (event, rel) in Parser::new_ext(body, crate::paste::gfm_options()).into_offset_iter() {
         let r = (base + rel.start)..(base + rel.end).min(text.len());
         if r.start >= r.end || !text.is_char_boundary(r.start) || !text.is_char_boundary(r.end) {
             continue;
@@ -2052,19 +2043,12 @@ fn push_html_text_segments(html: &str, html_src_start: usize, plain: &mut String
 }
 
 fn build_source_map(raw_block: &str, base_offset: usize) -> SourceMap {
-    use pulldown_cmark::{Event, Options, Parser, TagEnd};
+    use pulldown_cmark::{Event, Parser, TagEnd};
 
-    let opts = Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TABLES
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_MATH
-        | Options::ENABLE_WIKILINKS
-        | Options::ENABLE_DEFINITION_LIST;
     let mut plain = String::with_capacity(raw_block.len());
     let mut segs: Vec<(usize, usize, usize, usize)> = vec![];
 
-    for (event, rel) in Parser::new_ext(raw_block, opts).into_offset_iter() {
+    for (event, rel) in Parser::new_ext(raw_block, crate::paste::gfm_options()).into_offset_iter() {
         if rel.start > rel.end || rel.end > raw_block.len() || !raw_block.is_char_boundary(rel.start) || !raw_block.is_char_boundary(rel.end) {
             continue;
         }

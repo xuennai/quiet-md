@@ -603,6 +603,14 @@ fn definition_list(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>) {
     walk(n, ctx, out, &mut term);
 }
 
+/// Build a foldable `<details>` block: `<summary>` as text header (`folded = !open`)
+/// with the body blocks nested underneath.
+fn details_block(is_open: bool, summary: Option<RichText>, kids: Vec<Block>) -> Block {
+    let mut b = Block::new(BlockKind::Text, summary.unwrap_or_else(|| RichText::plain("Details"))).with_children(kids);
+    b.folded = !is_open && !b.children.is_empty();
+    b
+}
+
 /// HTML `<details>`: `<summary>` becomes a foldable text block (`folded = !open`) and the rest
 /// of its children nest underneath.
 fn html_details(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>) {
@@ -622,9 +630,7 @@ fn html_details(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>) {
         node(ch, ctx, &mut kids, &mut para);
     }
     flush(&mut para, ctx, &mut kids);
-    let mut b = Block::new(BlockKind::Text, summary.unwrap_or_else(|| RichText::plain("Details"))).with_children(kids);
-    b.folded = !is_open && !b.children.is_empty();
-    out.push(b);
+    out.push(details_block(is_open, summary, kids));
 }
 
 /// Embedded `<iframe>`: rendered as a clickable card with title and external link
@@ -1151,7 +1157,7 @@ fn parse_details(lines: &[&str], off: Off) -> Option<(Block, usize)> {
         inner.extend_from_slice(&lines[1..end]);
         if !last_before.trim().is_empty() { inner.push(last_before); }
     }
-    let mut summary = RichText::plain("Details");
+    let mut summary = None;
     let mut body_start = 0usize;
     while body_start < inner.len() && inner[body_start].trim().is_empty() { body_start += 1; }
     let mut body_lines: Vec<&str> = inner[body_start..].to_vec();
@@ -1189,10 +1195,7 @@ fn parse_details(lines: &[&str], off: Off) -> Option<(Block, usize)> {
             }
         }
         if consumed > 0 {
-            let parsed_sum = read_html(&sum_html, off);
-            if let Some(first_b) = parsed_sum.into_iter().find(|b| !b.text.is_empty()) {
-                summary = first_b.text;
-            }
+            summary = read_html(&sum_html, off).into_iter().find(|b| !b.text.is_empty()).map(|b| b.text);
         }
     }
     while body_lines.first().is_some_and(|l| l.trim().is_empty()) { body_lines.remove(0); }
@@ -1200,9 +1203,7 @@ fn parse_details(lines: &[&str], off: Off) -> Option<(Block, usize)> {
     let min_ind = body_lines.iter().filter(|l| !l.trim().is_empty()).map(|l| indent_of(l)).min().unwrap_or(0);
     let dedented: Vec<&str> = body_lines.iter().map(|l| dedent(l, min_ind)).collect();
     let kids = if dedented.is_empty() { vec![] } else { md_blocks(&dedented, off, None) };
-    let mut b = Block::new(BlockKind::Text, summary).with_children(kids);
-    b.folded = !is_open && !b.children.is_empty();
-    Some((b, end + 1))
+    Some((details_block(is_open, summary, kids), end + 1))
 }
 
 fn indent_of(line: &str) -> usize {
@@ -1549,20 +1550,58 @@ pub fn alt_width(alt: &str) -> (&str, Option<f32>) {
     (a.trim_end(), w.parse::<f32>().ok().filter(|w| *w > 0.))
 }
 
-/// `<img src="…" alt="…" width="…">` filling the whole line, as GitHub
-/// READMEs and some editors write a picture: its alt, src and width in px
+/// CommonMark + GFM + Quiet extensions shared across parsing, highlighting and source-map passes.
+pub(crate) fn gfm_options() -> pulldown_cmark::Options {
+    use pulldown_cmark::Options;
+    Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_MATH
+        | Options::ENABLE_WIKILINKS
+        | Options::ENABLE_DEFINITION_LIST
+}
+
+/// Rewrite Quiet-specific inline `pulldown_cmark` events (wiki links/embeds, math, footnotes)
+/// into HTML placeholders before pushing through `pulldown_cmark::html::push_html`.
+fn rewrite_cm_event<'a>(event: &mut pulldown_cmark::Event<'a>, raw: &'a str, wiki_image: &mut bool) {
+    use pulldown_cmark::{Event, LinkType, Tag};
+    match event {
+        Event::Start(Tag::Link { link_type: LinkType::WikiLink { .. }, .. }) => {
+            if let Some(inside) = raw.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")) {
+                *event = Event::InlineHtml(format!("<a href=\"quiet-wiki:{}\">", crate::clip_html::esc(inside)).into());
+            }
+        }
+        Event::InlineMath(math) | Event::DisplayMath(math) => {
+            let currency = raw.starts_with('$') && !raw.starts_with("$$") && numeric_currency(math);
+            *event = if currency {
+                Event::Text(raw.into())
+            } else {
+                Event::InlineHtml(format!("<span data-quiet-math=\"{}\"></span>", crate::clip_html::esc(math)).into())
+            };
+        }
+        Event::FootnoteReference(id) => {
+            *event = Event::InlineHtml(format!("<span data-quiet-footnote=\"{}\"></span>", crate::clip_html::esc(id)).into());
+        }
+        Event::Start(Tag::Image { link_type: LinkType::WikiLink { .. }, .. }) => {
+            // The library resolves Obsidian embeds after parsing, with its vault paths and width rules.
+            *wiki_image = true;
+            *event = Event::Text(raw.into());
+        }
+        _ => {}
+    }
+}
+
 /// CommonMark supplies source ranges for HTML, indented code, Setext headings
 /// and links and pictures that need the entire file's reference definitions.
 fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)> {
-    use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd, html};
+    use pulldown_cmark::{CodeBlockKind, Event, LinkType, Parser, Tag, TagEnd, html};
     let source = lines.join("\n");
     let starts: Vec<_> = std::iter::once(0).chain(source.match_indices('\n').map(|(i, _)| i + 1)).collect();
     let line_start = |byte| starts.partition_point(|&start| start <= byte) - 1;
     let mut fragments = vec![];
     let row_seq = std::rc::Rc::new(std::cell::Cell::new(0));
-    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_MATH | Options::ENABLE_WIKILINKS | Options::ENABLE_DEFINITION_LIST;
-    let parser = Parser::new_ext(&source, options);
+    let parser = Parser::new_ext(&source, gfm_options());
     let mut events = parser.into_offset_iter();
     while let Some((event, span)) = events.next() {
         match event {
@@ -1670,27 +1709,10 @@ fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)>
                         continue;
                     }
                     let raw = &source[range];
-                    match &mut event {
-                        Event::SoftBreak if title_depth > 0 => event = Event::HardBreak,
-                        Event::Start(Tag::Link { link_type: LinkType::WikiLink { .. }, .. }) => {
-                            if let Some(inside) = raw.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")) {
-                                event = Event::InlineHtml(format!("<a href=\"quiet-wiki:{}\">", crate::clip_html::esc(inside)).into());
-                            }
-                        }
-                        Event::InlineMath(math) | Event::DisplayMath(math) => {
-                            let currency = raw.starts_with('$') && !raw.starts_with("$$") && numeric_currency(math);
-                            event = if currency { Event::Text(raw.into()) } else {
-                                Event::InlineHtml(format!("<span data-quiet-math=\"{}\"></span>", crate::clip_html::esc(math)).into())
-                            };
-                        }
-                        Event::FootnoteReference(id) => {
-                            event = Event::InlineHtml(format!("<span data-quiet-footnote=\"{}\"></span>", crate::clip_html::esc(id)).into());
-                        }
-                        Event::Start(Tag::Image { link_type: LinkType::WikiLink { .. }, .. }) => {
-                            wiki_image = true;
-                            event = Event::Text(raw.into());
-                        }
-                        _ => {}
+                    if matches!(event, Event::SoftBreak) && title_depth > 0 {
+                        event = Event::HardBreak;
+                    } else {
+                        rewrite_cm_event(&mut event, raw, &mut wiki_image);
                     }
                     rendered.push(event);
                 }
@@ -1719,37 +1741,22 @@ fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)>
                         continue;
                     }
                     let raw = &source[range];
-                    match &mut event {
+                    match &event {
                         Event::InlineHtml(html) => needs_events |= !["<br>", "<br/>", "<br />", "<u>", "</u>"].iter().any(|t| html.eq_ignore_ascii_case(t)),
                         Event::Start(Tag::Link { link_type, .. }) => {
                             link = true;
-                            if matches!(link_type, LinkType::WikiLink { .. }) {
-                                if let Some(inside) = raw.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")) {
-                                    event = Event::InlineHtml(format!("<a href=\"quiet-wiki:{}\">", crate::clip_html::esc(inside)).into());
-                                }
-                            } else { needs_events |= !matches!(link_type, LinkType::Inline); }
-                        }
-                        Event::InlineMath(math) | Event::DisplayMath(math) => {
-                            let currency = raw.starts_with('$') && !raw.starts_with("$$") && numeric_currency(math);
-                            event = if currency { Event::Text(raw.into()) } else {
-                                Event::InlineHtml(format!("<span data-quiet-math=\"{}\"></span>", crate::clip_html::esc(math)).into())
-                            };
-                        }
-                        Event::FootnoteReference(id) => {
-                            event = Event::InlineHtml(format!("<span data-quiet-footnote=\"{}\"></span>", crate::clip_html::esc(id)).into());
+                            if !matches!(link_type, LinkType::WikiLink { .. }) {
+                                needs_events |= !matches!(link_type, LinkType::Inline);
+                            }
                         }
                         Event::End(TagEnd::Link) => link = false,
-                        Event::Start(Tag::Image { link_type: LinkType::WikiLink { .. }, .. }) => {
-                            // The library resolves Obsidian embeds after parsing, with its vault paths and width rules.
-                            wiki_image = true;
-                            event = Event::Text(raw.into());
-                        }
-                        Event::Start(Tag::Image { link_type, .. }) => {
+                        Event::Start(Tag::Image { link_type, .. }) if !matches!(link_type, LinkType::WikiLink { .. }) => {
                             linked_image |= link;
-                            needs_events |= !matches!(link_type, pulldown_cmark::LinkType::Inline);
+                            needs_events |= !matches!(link_type, LinkType::Inline);
                         }
                         _ => {}
                     }
+                    rewrite_cm_event(&mut event, raw, &mut wiki_image);
                     rendered.push(event);
                 }
                 if top && (needs_events || linked_image) {
