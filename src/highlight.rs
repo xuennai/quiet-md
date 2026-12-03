@@ -147,6 +147,7 @@ struct Scopes {
     storage_type_kw: [Scope; 11],
     keyword_op: Scope,
     keyword_op_word: Scope,
+    keyword_decl: Scope,
     keyword: Scope,
     storage: Scope,
     markup_inserted: Scope,
@@ -205,6 +206,7 @@ fn scopes() -> &'static Scopes {
             ],
             keyword_op: s("keyword.operator"),
             keyword_op_word: s("keyword.operator.word"),
+            keyword_decl: s("keyword.declaration"),
             keyword: s("keyword"),
             storage: s("storage"),
             markup_inserted: s("markup.inserted"),
@@ -271,7 +273,9 @@ fn classify_stack(stack: &[Scope]) -> Option<Tok> {
             return Some(Tok::Type);
         }
         if sc.storage_type.is_prefix_of(scope) {
-            if sc.storage_type_kw.iter().any(|k| k.is_prefix_of(scope)) {
+            if sc.storage_type_kw.iter().any(|k| k.is_prefix_of(scope))
+                || stack.iter().any(|&s| sc.keyword_decl.is_prefix_of(s))
+            {
                 return Some(Tok::Keyword);
             }
             return Some(Tok::Type);
@@ -479,10 +483,11 @@ mod tests {
 
     #[test]
     fn python_strings() {
-        let k = kinds("Python", "x = f\"a{b}\"\n\"\"\"l1\nl2\"\"\"");
+        let k = kinds("Python", "x = f\"a{b}\"\ny = \"\"\"l1\nl2\"\"\"\n\"\"\"doc\"\"\"");
         assert!(k.iter().any(|(s, c)| s.contains("a") && *c == 0x89713a), "{k:?}");
         assert!(k.iter().any(|(s, c)| s.contains("l1") && *c == 0x89713a), "{k:?}");
         assert!(k.iter().any(|(s, c)| s.contains("l2") && *c == 0x89713a), "{k:?}");
+        assert!(k.iter().any(|(s, c)| s.contains("doc") && *c == 0x8d9096), "{k:?}");
     }
 
     #[test]
