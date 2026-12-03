@@ -384,6 +384,9 @@ pub struct RichTextElement {
     /// Unwrapped text as wide as its longest line (at least the parent), for
     /// a scroller around it: a code block that doesn't wrap (#161).
     pub fit_content: bool,
+    /// Byte offset of `text` inside the full block text when rendering a sliced suffix
+    /// (e.g. a footnote definition with its `[^id]: ` prefix hidden outside edit mode).
+    pub base_offset: usize,
 }
 
 pub struct Prepared {
@@ -441,6 +444,8 @@ enum EqBody {
     Reminder { line: ShapedLine, icon: [f32; 3], icon_color: Hsla, filled: bool, text_x: f32 },
     /// A footnote reference: its id, smaller, painted from (x, top) in a `h` tall line box.
     Note { line: ShapedLine, font: Font, at: [f32; 3] },
+    /// Inline superscript / subscript text (`<sup>` / `<sub>`).
+    Script { line: ShapedLine, at: [f32; 3] },
 }
 
 enum ObjSrc {
@@ -450,6 +455,7 @@ enum ObjSrc {
     Rem(crate::model::InlineReminder),
     Doc(crate::model::InlineDocLink),
     Note(String),
+    Script(bool, String),
 }
 
 thread_local! {
@@ -500,17 +506,31 @@ fn doc_geom(ix: usize, l: &crate::model::InlineDocLink, spec: &TextSpec, row_w: 
     }
 }
 
-/// A footnote reference `[^id]`: the id as a superscript (.75em, baseline
+/// A footnote reference `[^id]`: `[id]` as a superscript (.75em, baseline
 /// raised .33em) in the link colour, 1px either side.
 fn note_geom(ix: usize, id: &str, spec: &TextSpec, window: &mut Window) -> EqGeom {
     let (fs, lh) = (spec.size, spec.line_height);
     let font = Font { family: theme::DOC_UI_FONT.into(), features: FontFeatures::default(), fallbacks: Some(FontFallbacks::from_fonts(vec!["PingFang SC".into()])), weight: spec.weight, style: FontStyle::Normal };
-    let id: String = id.chars().take(40).collect();
+    let id = format!("[{}]", id.chars().take(40).collect::<String>());
     let run = TextRun { len: id.len(), font: font.clone(), color: Theme::link(), background_color: None, underline: None, strikethrough: None };
     let line = window.text_system().shape_line(id.into(), px(0.75 * fs), &[run], None);
     let w = f32::from(line.width) + 2.;
     let (top, h) = (lh / 2. - 0.69 * fs, 0.9 * fs);
     EqGeom { ix, display: false, adv: w, box_h: lh, view: [0., top.max(0.), w, h], placeholder: false, ext: Some([0., lh]), body: EqBody::Note { line, font, at: [1., top, h] } }
+}
+
+/// Inline `<sup>` / `<sub>`: smaller (.72em) and raised or lowered relative to the line box.
+fn script_geom(ix: usize, sup: bool, text: &str, spec: &TextSpec, window: &mut Window) -> EqGeom {
+    let (fs, lh) = (spec.size, spec.line_height);
+    let family = spec.font.map(SharedString::from).unwrap_or_else(|| if spec.mono { theme::MONO_FONT.into() } else if spec.doc_font { theme::body_font().into() } else { theme::DOC_UI_FONT.into() });
+    let font = Font { family, features: FontFeatures::default(), fallbacks: Some(FontFallbacks::from_fonts(vec!["PingFang SC".into()])), weight: spec.weight, style: if spec.italic { FontStyle::Italic } else { FontStyle::Normal } };
+    let s: String = text.chars().take(80).collect();
+    let run = TextRun { len: s.len(), font, color: spec.color, background_color: None, underline: None, strikethrough: None };
+    let line = window.text_system().shape_line(s.into(), px(0.72 * fs), &[run], None);
+    let w = f32::from(line.width) + 1.;
+    let h = 0.85 * fs;
+    let top = if sup { lh / 2. - 0.68 * fs } else { lh / 2. - 0.14 * fs };
+    EqGeom { ix, display: false, adv: w, box_h: lh, view: [0., top.max(0.), w, h], placeholder: false, ext: Some([0., lh]), body: EqBody::Script { line, at: [0.5, top, h] } }
 }
 
 /// `.docx-reminder-inline-component`: margin-left .25em, padding
@@ -963,6 +983,7 @@ impl Element for RichTextElement {
             (ts.ascent(id, font_size), px(f32::from(ts.descent(id, font_size)).abs()))
         });
         let mut eq_src: Vec<(usize, ObjSrc)> = vec![];
+        let base_offset = self.base_offset;
         let (text, runs) = if self.text.is_empty() {
             match &self.placeholder {
                 Some(ph) => {
@@ -976,7 +997,8 @@ impl Element for RichTextElement {
             }
         } else {
             let hl = self.highlight.as_ref().map(|f| f(&self.text.text));
-            let mut runs = build_runs(&self.text, &self.spec, self.marked.as_ref(), hl.as_ref());
+            let marked = self.marked.as_ref().and_then(|r| (r.end > base_offset).then(|| r.start.saturating_sub(base_offset)..r.end - base_offset));
+            let mut runs = build_runs(&self.text, &self.spec, marked.as_ref(), hl.as_ref());
             let mut text = self.text.text.clone();
             for (r, m) in self.text.spans() {
                 let Some(obj) = m.inline.as_ref() else { continue };
@@ -995,6 +1017,10 @@ impl Element for RichTextElement {
                 } else if let Some(id) = obj.footnote() {
                     for (i, _) in self.text.text[r.clone()].char_indices() {
                         eq_src.push((r.start + i, ObjSrc::Note(id.to_string())));
+                    }
+                } else if let Some((sup, s)) = obj.script() {
+                    for (i, _) in self.text.text[r.clone()].char_indices() {
+                        eq_src.push((r.start + i, ObjSrc::Script(sup, s.to_string())));
                     }
                 } else if let Some(&rm) = obj.reminder() {
                     for (i, _) in self.text.text[r.clone()].char_indices() {
@@ -1062,20 +1088,24 @@ impl Element for RichTextElement {
             let mut eqno = eq_counter;
             let eqs: Vec<Rc<EqGeom>> = eq_src
                 .iter()
-                .map(|(ix, src)| match src {
-                    ObjSrc::Eq(src) => {
-                        let g = Rc::new(eq_geom(*ix, src, fs, spec.caption_math, row_w, color, eqno, window));
-                        eqno += math::numbers_in(src);
-                        g
+                .map(|(ix, src)| {
+                    let bix = base_offset + *ix;
+                    match src {
+                        ObjSrc::Eq(src) => {
+                            let g = Rc::new(eq_geom(bix, src, fs, spec.caption_math, row_w, color, eqno, window));
+                            eqno += math::numbers_in(src);
+                            g
+                        }
+                        ObjSrc::Btn(b, editing) => Rc::new(button_geom(bix, b, *editing, &spec, row_w, window)),
+                        ObjSrc::File(f) => Rc::new(file_geom(bix, f, &spec, row_w, window)),
+                        ObjSrc::Rem(r) => Rc::new(reminder_geom(bix, r, &spec, window)),
+                        ObjSrc::Doc(l) => Rc::new(doc_geom(bix, l, &spec, row_w, window)),
+                        ObjSrc::Note(id) => Rc::new(note_geom(bix, id, &spec, window)),
+                        ObjSrc::Script(sup, s) => Rc::new(script_geom(bix, *sup, s, &spec, window)),
                     }
-                    ObjSrc::Btn(b, editing) => Rc::new(button_geom(*ix, b, *editing, &spec, row_w, window)),
-                    ObjSrc::File(f) => Rc::new(file_geom(*ix, f, &spec, row_w, window)),
-                    ObjSrc::Rem(r) => Rc::new(reminder_geom(*ix, r, &spec, window)),
-                    ObjSrc::Doc(l) => Rc::new(doc_geom(*ix, l, &spec, row_w, window)),
-                    ObjSrc::Note(id) => Rc::new(note_geom(*ix, id, &spec, window)),
                 })
                 .collect();
-            let mut start = 0;
+            let mut start = base_offset;
             let mut out = vec![];
             let mut rows = vec![];
             let mut h = px(0.);
@@ -1339,6 +1369,7 @@ impl Element for RichTextElement {
                 EqBody::Doc { .. } => self.paint_doc(eq, window, cx),
                 EqBody::Reminder { .. } => self.paint_reminder(eq, window, cx),
                 EqBody::Note { .. } => self.paint_note(eq, window, cx),
+                EqBody::Script { .. } => self.paint_script(eq, window, cx),
                 EqBody::Text { line, at, icon } => {
                     let top = o.y + px(at[1]) - line.ascent;
                     let _ = line.paint(point(o.x + px(at[0]), top), line.ascent + line.descent, TextAlign::Left, None, window, cx);
@@ -1500,6 +1531,16 @@ impl RichTextElement {
         let _ = line.paint(point(o.x + px(at[0]), o.y + px(at[1])), px(at[2]), TextAlign::Left, None, window, cx);
     }
 
+    fn paint_script(&self, eq: &PlacedEq, window: &mut Window, cx: &mut App) {
+        let EqBody::Script { line, at } = &eq.geom.body else { return };
+        let ix = eq.geom.ix;
+        if self.selection.as_ref().is_some_and(|s| s.start <= ix && ix + 3 <= s.end) {
+            window.paint_quad(fill(eq.view, Theme::selection()));
+        }
+        let o = eq.origin;
+        let _ = line.paint(point(o.x + px(at[0]), o.y + px(at[1])), px(at[2]), TextAlign::Left, None, window, cx);
+    }
+
     fn paint_reminder(&self, eq: &PlacedEq, window: &mut Window, cx: &mut App) {
         let EqBody::Reminder { line, icon, icon_color, filled, text_x } = &eq.geom.body else { return };
         let ix = eq.geom.ix;
@@ -1521,8 +1562,12 @@ impl RichTextElement {
             return;
         }
         let id = self.id;
-        let hits: Vec<(Hitbox, usize, bool)> =
-            placed.iter().map(|e| (e.hitbox.clone(), e.geom.ix, e.hitbox.is_hovered(window))).collect();
+        let hits: Vec<(Hitbox, usize, bool)> = placed
+            .iter()
+            .filter(|e| !matches!(e.geom.body, EqBody::Script { .. }))
+            .map(|e| (e.hitbox.clone(), e.geom.ix, e.hitbox.is_hovered(window)))
+            .collect();
+        if hits.is_empty() { return; }
         for (h, _, _) in &hits {
             window.set_cursor_style(CursorStyle::PointingHand, h);
         }

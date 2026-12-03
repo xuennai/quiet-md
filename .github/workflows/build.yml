@@ -1,0 +1,217 @@
+name: Build and verify packages
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        required: true
+        type: string
+      checks:
+        description: Run the platform's workspace tests and Clippy
+        type: boolean
+        default: false
+      package:
+        description: Build, self-test and upload release packages
+        type: boolean
+        default: true
+      profile:
+        description: Cargo profile used for Windows packaging (dist or release)
+        type: string
+        default: dist
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    if: inputs.platform == 'macos-arm64' || inputs.platform == 'macos-intel'
+    # Intel crosses on ARM so the same job can verify the shipped binary under Rosetta.
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      QUIET_MD_HOME: ${{ github.workspace }}/target/ci-test-library
+      QUIET_NO_TELEMETRY: '1'
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      MACOS_TARGET: ${{ inputs.platform == 'macos-intel' && 'x86_64-apple-darwin' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup show
+      - name: Install Intel target and Rosetta
+        if: inputs.platform == 'macos-intel'
+        run: |
+          rustup target add "$MACOS_TARGET"
+          sudo softwareupdate --install-rosetta --agree-to-license
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          save-if: ${{ inputs.checks || inputs.platform == 'macos-intel' }}
+          shared-key: ${{ inputs.platform }}-package
+          env-vars: MACOSX_DEPLOYMENT_TARGET MACOS_TARGET
+
+      - name: Tests, bundled guides and Clippy
+        if: inputs.checks && inputs.platform == 'macos-arm64'
+        run: scripts/check.sh
+
+      - name: Package DMG and updater ZIP
+        if: inputs.package
+        env:
+          SIGNING_IDENTITY: '-'
+        run: scripts/release.sh
+
+      - name: Test Intel update validation under Rosetta
+        if: inputs.package && inputs.platform == 'macos-intel'
+        run: cargo test --release --locked --no-fail-fast --target "$MACOS_TARGET" --bin quiet_md update::tests
+
+      - name: Release self-test of the package
+        if: inputs.package
+        run: scripts/self-test-macos.sh dist-release.*/quiet-md-*-macos-*-unsigned.zip "self-test/${{ inputs.platform }}"
+
+      - name: Upload self-test report
+        if: failure() && inputs.package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: self-test-${{ inputs.platform }}
+          path: |
+            self-test/
+            !self-test/**/文档库 Library/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload macOS packages
+        if: inputs.package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ inputs.platform }}-packages
+          path: |
+            dist-release.*/quiet-md-*-macos-*-unsigned.zip
+            dist-release.*/quiet-md-*-macos-*-unsigned.zip.sha256
+            dist-release.*/quiet-md-*-macos-*-unsigned.dmg
+            dist-release.*/quiet-md-*-macos-*-unsigned.dmg.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  windows:
+    if: inputs.platform == 'windows-x64'
+    runs-on: windows-2022
+    timeout-minutes: 75
+    env:
+      QUIET_MD_HOME: ${{ github.workspace }}/target/ci-test-library
+      QUIET_NO_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          save-if: ${{ inputs.checks }}
+          shared-key: windows-x64-package
+
+      - name: Build, check and package with Windows SDK
+        shell: pwsh
+        env:
+          RUN_CHECKS: ${{ inputs.checks }}
+          RUN_PACKAGE: ${{ inputs.package }}
+          BUILD_PROFILE: ${{ inputs.profile }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio C++ tools were not found' }
+          Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          if ($env:RUN_CHECKS -eq 'true') {
+              & python scripts/check.py
+              if ($LASTEXITCODE -ne 0) { throw 'Windows checks failed' }
+          }
+          if ($env:RUN_PACKAGE -eq 'true') {
+              & scripts/package-windows.ps1 -Iscc "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" -Profile $env:BUILD_PROFILE
+              if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
+          }
+
+      - name: Release self-test of the installer
+        if: inputs.package
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist/windows/unsigned/quiet-md-*-windows-x64-setup.exe | Select-Object -First 1
+          & scripts/self-test-windows.ps1 -Installer $setup.FullName -Output self-test/windows-x64
+          if ($LASTEXITCODE -ne 0) { throw 'Release self-test failed' }
+
+      - name: Upload self-test report
+        if: failure() && inputs.package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: self-test-windows-x64
+          path: |
+            self-test/
+            !self-test/**/文档库 Library/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload Windows installer
+        if: inputs.package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-x64-package
+          path: |
+            dist/windows/unsigned/quiet-md-*-windows-x64-setup.exe
+            dist/windows/unsigned/quiet-md-*-windows-x64-setup.exe.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  linux:
+    if: inputs.platform == 'linux-x64'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      QUIET_MD_HOME: ${{ github.workspace }}/target/ci-test-library
+      QUIET_NO_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup show
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libx11-xcb-dev libvulkan-dev libssl-dev python3 imagemagick fonts-noto-core fonts-noto-cjk
+          if [[ "${{ inputs.checks }}" == true ]]; then rustup target add wasm32-unknown-unknown; fi
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          save-if: ${{ inputs.checks }}
+          shared-key: linux-x64-package
+
+      - name: Tests, bundled guides and Clippy
+        if: inputs.checks
+        run: python3 scripts/check.py
+
+      - name: Web (wasm32) check
+        if: inputs.checks
+        run: cargo check --locked --target wasm32-unknown-unknown --bin quiet_md
+
+      - name: Package tarball and AppImage
+        if: inputs.package
+        run: |
+          scripts/package-linux.sh
+          scripts/package-appimage.sh --no-build
+
+      - name: Upload Linux packages
+        if: inputs.package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-x86_64-packages
+          path: dist/linux/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

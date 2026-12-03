@@ -27,20 +27,33 @@ pub fn open_last(cx: &mut App) {
     show_document(id, None, cx);
 }
 
-/// The window showing document `id` comes forward; none does: a window of its own,
-/// sized after the main window it was asked from (`opener`).
-pub fn show_document(id: String, opener: Option<Opener>, cx: &mut App) {
+/// Bring the window showing document `id` forward; returns whether one was found.
+fn activate_document_window(id: &str, cx: &mut App) -> bool {
     for handle in cx.windows() {
         if let Some(handle) = handle.downcast::<crate::app::Workspace>()
             && handle.update(cx, |w, window, _| {
-                if w.current.as_ref() != Some(&id) { return false; }
+                if w.current.as_deref() != Some(id) { return false; }
                 // A scripted run never takes the keyboard.
                 if !crate::devtools::scripted() { window.activate_window(); }
                 true
             }).unwrap_or(false)
-        { if !crate::devtools::scripted() { cx.activate(true); } return; }
+        { if !crate::devtools::scripted() { cx.activate(true); } return true; }
     }
+    false
+}
+
+/// The window showing document `id` comes forward; none does: a window of its own,
+/// sized after the main window it was asked from (`opener`).
+pub fn show_document(id: String, opener: Option<Opener>, cx: &mut App) {
+    if activate_document_window(&id, cx) { return; }
     open_document(Some(id), opener, cx);
+}
+
+/// The window showing local Markdown file `id` comes forward; none does: a standalone window
+/// using the remembered local-file window placement (maximized on first open).
+pub fn show_local_file(id: String, opener: Option<Opener>, cx: &mut App) {
+    if activate_document_window(&id, cx) { return; }
+    open_local_file(id, opener, cx);
 }
 
 /// What a window opened from a main window (在新窗口中打开) takes from it: its size, and its
@@ -51,12 +64,14 @@ pub struct Opener { pub size: [f32; 2], pub sidebar: Option<f32> }
 /// Whose size a window's frame is written down as when it changes (`remember`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Frame {
-    /// The main window: its size and its spot (`window_size`, `window_origin`).
+    /// The main window: its size, spot and maximized state (`window_*`).
     Main,
     /// 快速笔记 / 快捷新建: `quick_note_size`.
     Quick,
     /// A document in a window of its own: sized after a main window, writes nothing down.
     Document,
+    /// A standalone local Markdown file window: remembers its own size, spot and maximized state (`local_file_window_*`).
+    LocalFile,
 }
 
 impl crate::app::Workspace {
@@ -91,21 +106,62 @@ fn new_window_size(document: bool, opener: Option<Opener>, main: [f32; 2], quick
     if document { opener.map_or(main, |o| o.size) } else { quick.unwrap_or([640., 800.]) }
 }
 
-/// `document` in a window of its own (`None`: a new quick note).
-pub fn open_document(document: Option<String>, opener: Option<Opener>, cx: &mut App) {
-    let stored = cx.try_global::<crate::shared_store::SharedStore>().and_then(|s| s.settings().quick_note_size);
-    let main = cx.try_global::<Sizes>().and_then(|s| s.main).unwrap_or_else(|| { let s = main_window_size(cx); [f32::from(s.width), f32::from(s.height)] });
-    let remembered = new_window_size(document.is_some(), opener, main, cx.try_global::<Sizes>().and_then(|s| s.quick).or(stored));
+/// Offset `bounds` 28pt down-right from `last` when it still fits inside `screen`.
+fn cascade_origin(bounds: &mut gpui::Bounds<Pixels>, last: gpui::Bounds<Pixels>, screen: gpui::Bounds<Pixels>) {
+    let next = last.origin + point(px(28.), px(28.));
+    if next.x + bounds.size.width <= screen.right() - px(8.) && next.y + bounds.size.height <= screen.bottom() - px(8.) {
+        bounds.origin = next.map(|v| v.round());
+    }
+}
+
+/// Shared `WindowOptions` for secondary windows (quick note, document window, standalone local file).
+fn secondary_window_options(
+    window_bounds: WindowBounds,
+    display_id: Option<DisplayId>,
+    title: impl Into<SharedString>,
+    scripted: bool,
+    cx: &App,
+) -> WindowOptions {
+    crate::devtools::parked(WindowOptions {
+        window_bounds: Some(window_bounds),
+        display_id,
+        window_background: crate::theme::window_background(),
+        app_id: Some(crate::APP_ID.into()),
+        window_decorations: if cfg!(target_os = "linux") { Some(WindowDecorations::Client) } else { None },
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: cfg!(any(target_os = "macos", target_os = "windows")),
+            traffic_light_position: Some(crate::focus::lights_at()),
+        }),
+        window_min_size: Some(size(px(480.), px(480.))),
+        app_owns_titlebar_drag: true,
+        focus: !scripted,
+        ..Default::default()
+    }, cx)
+}
+
+/// Prune closed handles from `QuickWindows` and return the last matching window's `(bounds, display)`.
+fn live_secondary_window(only_frame: Option<Frame>, cx: &mut App) -> Option<(gpui::Bounds<Pixels>, Option<std::rc::Rc<dyn PlatformDisplay>>)> {
     let mut previous = None;
     let handles = cx.try_global::<QuickWindows>().map(|w| w.0.clone()).unwrap_or_default();
     let mut alive = Vec::new();
     for handle in handles {
-        if let Ok(b) = handle.update(cx, |_, window, cx| (window.bounds(), window.display(cx))) {
-            previous = Some(b);
+        if let Ok((frame, b, d)) = handle.update(cx, |w, window, cx| (w.frame, window.bounds(), window.display(cx))) {
+            if only_frame.is_none_or(|f| frame == f) { previous = Some((b, d)); }
             alive.push(handle);
         }
     }
     cx.set_global(QuickWindows(alive));
+    previous
+}
+
+/// `document` in a window of its own (`None`: a new quick note).
+pub fn open_document(document: Option<String>, opener: Option<Opener>, cx: &mut App) {
+    let scripted = crate::devtools::scripted();
+    let stored = cx.try_global::<crate::shared_store::SharedStore>().and_then(|s| s.settings().quick_note_size);
+    let main = cx.try_global::<Sizes>().and_then(|s| s.main.size).unwrap_or_else(|| { let s = main_window_size(cx); [f32::from(s.width), f32::from(s.height)] });
+    let remembered = new_window_size(document.is_some(), opener, main, cx.try_global::<Sizes>().and_then(|s| s.quick).or(stored));
+    let previous = live_secondary_window(None, cx);
     let wanted = size(px(remembered[0].max(480.)), px(remembered[1].max(480.)));
     // A scripted window opens parked (`devtools::parked`): the display a parked window is on says
     // nothing about the size this one gets (it would be fitted to it), nor where to cascade it.
@@ -117,32 +173,43 @@ pub fn open_document(document: Option<String>, opener: Option<Opener>, cx: &mut 
         bounds.size.width = bounds.size.width.min(screen.size.width - px(32.));
         bounds.size.height = bounds.size.height.min(screen.size.height - px(64.));
         bounds.origin = screen.origin + point((screen.size.width - bounds.size.width) / 2., (screen.size.height - bounds.size.height) / 2.);
-        if let Some((last, _)) = previous {
-            let next = last.origin + point(px(28.), px(28.));
-            if next.x + bounds.size.width <= screen.right() - px(8.) && next.y + bounds.size.height <= screen.bottom() - px(8.) { bounds.origin = next; }
-        }
+        if let Some((last, _)) = previous { cascade_origin(&mut bounds, last, screen); }
     }
     // Whole points: see `main_window_options`.
     bounds.origin = bounds.origin.map(|v| v.round());
     persist(cx);
-    let result = cx.open_window(crate::devtools::parked(WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_background: crate::theme::window_background(),
-        app_id: Some(crate::APP_ID.into()),
-        window_decorations: if cfg!(target_os = "linux") { Some(WindowDecorations::Client) } else { None },
-        titlebar: Some(TitlebarOptions {
-            title: Some(crate::settings::text("Quiet · 快速笔记").into()),
-            appears_transparent: cfg!(any(target_os = "macos", target_os = "windows")),
-            traffic_light_position: Some(crate::focus::lights_at()),
-        }),
-        window_min_size: Some(size(px(480.), px(480.))),
-        app_owns_titlebar_drag: true,
-        focus: !crate::devtools::scripted(),
-        ..Default::default()
-    }, cx), |window, cx| { crate::devtools::opened(window, cx); cx.new(|cx| crate::app::Workspace::new_document_window(document, opener, window, cx)) });
+    let options = secondary_window_options(WindowBounds::Windowed(bounds), None, crate::settings::text("Quiet · 快速笔记"), scripted, cx);
+    let result = cx.open_window(options, |window, cx| { crate::devtools::opened(window, cx); cx.new(|cx| crate::app::Workspace::new_document_window(document, opener, window, cx)) });
     match result {
-        Ok(handle) => { cx.global_mut::<QuickWindows>().0.push(handle); if !crate::devtools::scripted() { cx.activate(true); } },
+        Ok(handle) => { cx.global_mut::<QuickWindows>().0.push(handle); if !scripted { cx.activate(true); } },
         Err(e) => eprintln!("无法打开快速笔记：{e}"),
+    }
+}
+
+/// A standalone local Markdown file in a window of its own: maximized on first open,
+/// afterwards restored to its last remembered placement and maximized state.
+pub fn open_local_file(document: String, opener: Option<Opener>, cx: &mut App) {
+    let scripted = crate::devtools::scripted();
+    let parked = crate::devtools::parks();
+    let (display_id, mut window_bounds) = local_file_window_placement(scripted, cx);
+    let previous = live_secondary_window(Some(Frame::LocalFile), cx);
+    if !parked
+        && let WindowBounds::Windowed(bounds) = &mut window_bounds
+        && let Some((last, Some(display))) = previous
+        && display_id.is_none_or(|id| id == display.id())
+    {
+        cascade_origin(bounds, last, display.visible_bounds());
+    }
+    persist(cx);
+    let options = secondary_window_options(window_bounds, display_id, "Quiet", scripted, cx);
+    let start_maximized = matches!(options.window_bounds, Some(WindowBounds::Maximized(_)));
+    let result = cx.open_window(options, |window, cx| {
+        crate::devtools::opened(window, cx);
+        cx.new(|cx| crate::app::Workspace::new_local_file_window(document, opener, start_maximized, window, cx))
+    });
+    match result {
+        Ok(handle) => { cx.global_mut::<QuickWindows>().0.push(handle); if !scripted { cx.activate(true); } }
+        Err(e) => eprintln!("无法打开文件窗口：{e}"),
     }
 }
 
@@ -222,26 +289,58 @@ pub fn register(cx: &mut App) -> bool {
     r.is_ok()
 }
 
-/// Window sizes seen this session (quick note and main), saved on quit.
+/// Remembered geometry and maximized state for one window class (main or standalone local file).
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Sizes { quick: Option<[f32; 2]>, main: Option<[f32; 2]>, main_pos: Option<([f32; 2], Option<String>)> }
-impl Global for Sizes {}
-pub fn remember(window: &Window, frame: Frame, cx: &mut App) {
-    if frame == Frame::Document { return }
-    if let WindowBounds::Windowed(bounds) = window.window_bounds() {
-        // The display's UUID: a `DisplayId` is only meaningful inside one
-        // run, so it cannot be the thing we write down.
-        let display = if frame == Frame::Main { window.display(cx).and_then(|d| d.uuid().ok()).map(|u| u.to_string()) } else { None };
-        let sizes = cx.try_global::<Sizes>().cloned().unwrap_or_default();
-        cx.set_global(remembered(sizes, frame, bounds, display));
+struct WindowSlot {
+    size: Option<[f32; 2]>,
+    pos: Option<([f32; 2], Option<String>)>,
+    maximized: Option<bool>,
+}
+impl WindowSlot {
+    fn record(&mut self, rect: Option<([f32; 2], [f32; 2])>, maximized: bool, display: Option<String>) {
+        self.maximized = Some(maximized);
+        if let Some((s, o)) = rect {
+            self.size = Some(s);
+            self.pos = Some((o, display));
+        }
     }
 }
+
+/// Window sizes and placement seen this session (quick note, main, standalone local file), saved on close/quit.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Sizes {
+    quick: Option<[f32; 2]>,
+    main: WindowSlot,
+    local_file: WindowSlot,
+}
+impl Global for Sizes {}
+pub fn remember(window: &Window, frame: Frame, cx: &mut App) {
+    if frame == Frame::Document || !window.is_visible() { return }
+    // On Windows, minimizing fires WM_MOVE(-32000, -32000) before the deferred visibility update.
+    let cur = window.bounds();
+    if cur.origin.x <= px(-7000.) && cur.origin.y <= px(-7000.) { return }
+    let wb = window.window_bounds();
+    if matches!(wb, WindowBounds::Fullscreen(_)) { return }
+    let maximized = matches!(wb, WindowBounds::Maximized(_)) || window.is_maximized();
+    // Windows and Linux return the restored normal bounds inside `WindowBounds::Maximized`.
+    // macOS returns `Windowed(zoomed)` when zoomed, so avoid overwriting normal bounds there.
+    let normal_bounds = (!maximized || matches!(wb, WindowBounds::Maximized(_))).then(|| wb.get_bounds());
+    // The display's UUID: a `DisplayId` is only meaningful inside one run, so it cannot be saved.
+    let display = if matches!(frame, Frame::Main | Frame::LocalFile) {
+        window.display(cx).and_then(|d| d.uuid().ok()).map(|u| u.to_string())
+    } else {
+        None
+    };
+    let sizes = cx.try_global::<Sizes>().cloned().unwrap_or_default();
+    cx.set_global(remembered(sizes, frame, normal_bounds, maximized, display));
+}
 /// `sizes` with a window's new frame written down as its `frame` says.
-fn remembered(mut sizes: Sizes, frame: Frame, bounds: gpui::Bounds<Pixels>, display: Option<String>) -> Sizes {
-    let s = [f32::from(bounds.size.width), f32::from(bounds.size.height)];
+fn remembered(mut sizes: Sizes, frame: Frame, bounds: Option<gpui::Bounds<Pixels>>, maximized: bool, display: Option<String>) -> Sizes {
+    let rect = bounds.map(|b| ([f32::from(b.size.width), f32::from(b.size.height)], [f32::from(b.origin.x), f32::from(b.origin.y)]));
     match frame {
-        Frame::Quick => sizes.quick = Some(s),
-        Frame::Main => { sizes.main = Some(s); sizes.main_pos = Some(([f32::from(bounds.origin.x), f32::from(bounds.origin.y)], display)); }
+        Frame::Quick => if let Some((s, _)) = rect { sizes.quick = Some(s); }
+        Frame::Main => sizes.main.record(rect, maximized, display),
+        Frame::LocalFile => sizes.local_file.record(rect, maximized, display),
         Frame::Document => {}
     }
     sizes
@@ -250,35 +349,97 @@ pub fn persist(cx: &mut App) {
     let (Some(sizes), Some(store)) = (cx.try_global::<Sizes>().cloned(), cx.try_global::<crate::shared_store::SharedStore>()) else { return };
     let mut settings = store.settings();
     if sizes.quick.is_some() { settings.quick_note_size = sizes.quick }
-    if sizes.main.is_some() { settings.window_size = sizes.main }
-    if let Some((o, d)) = sizes.main_pos { settings.window_origin = Some(o); settings.window_display = d; }
+    if sizes.main.size.is_some() { settings.window_size = sizes.main.size }
+    if let Some((o, d)) = sizes.main.pos { settings.window_origin = Some(o); settings.window_display = d; }
+    if sizes.main.maximized.is_some() { settings.window_maximized = sizes.main.maximized }
+    if sizes.local_file.size.is_some() { settings.local_file_window_size = sizes.local_file.size }
+    if let Some((o, d)) = sizes.local_file.pos { settings.local_file_window_origin = Some(o); settings.local_file_window_display = d; }
+    if sizes.local_file.maximized.is_some() { settings.local_file_window_maximized = sizes.local_file.maximized }
     if let Err(e) = store.save_settings(&settings) { eprintln!("无法保存窗口尺寸：{e}"); }
 }
 
-/// The main window's frame, and the display whose corner it is measured from:
-/// the remembered spot clamped into that display's work area (clear of the menu
-/// bar and Dock), else centred in the primary display's (#253). Before there is
-/// a library there is nothing remembered, and the first window's size centres
-/// in the same area.
-pub fn main_window_bounds(cx: &App) -> (Option<DisplayId>, gpui::Bounds<Pixels>) {
-    let wanted = main_window_size(cx);
-    let saved = cx.try_global::<crate::shared_store::SharedStore>().map(|s| s.settings());
-    let display = saved.as_ref().and_then(|s| s.window_display.as_deref())
-        .and_then(|uuid| cx.displays().into_iter().find(|d| d.uuid().ok().is_some_and(|u| u.to_string() == uuid)))
-        .or_else(|| cx.primary_display());
+/// Place a window of `wanted` size at `saved_origin` on `saved_display` (matched by UUID),
+/// clamped into that display's work area; a missing display or absent origin centres on the
+/// primary display (#253).
+fn placed_window_bounds(
+    wanted: gpui::Size<Pixels>,
+    saved_origin: Option<[f32; 2]>,
+    saved_display: Option<&str>,
+    cx: &App,
+) -> (Option<DisplayId>, gpui::Bounds<Pixels>) {
+    let matched = saved_display.and_then(|uuid| {
+        cx.displays().into_iter().find(|d| d.uuid().ok().is_some_and(|u| u.to_string() == uuid))
+    });
+    // A saved display that is gone (unplugged monitor) makes the window re-centre on primary.
+    let origin = if saved_display.is_some() && matched.is_none() { None } else { saved_origin };
+    let display = matched.or_else(|| cx.primary_display());
     let Some(display) = display else { return (None, gpui::Bounds { origin: point(px(0.), px(0.)), size: wanted }) };
     let usable = display.visible_bounds();
     let size = wanted.min(&usable.size);
-    let mut bounds = match saved.as_ref().and_then(|s| s.window_origin) {
+    let mut bounds = match origin {
         Some(o) => gpui::Bounds { origin: point(px(o[0]), px(o[1])), size },
         None => Bounds::centered_at(usable.center(), size),
     };
-    // The Dock may sit somewhere else since the position was saved, or the
+    // The Dock or taskbar may sit somewhere else since the position was saved, or the
     // display changed; pull the frame back inside the work area.
     let clamp = |o: Pixels, low: Pixels, high: Pixels| px(f32::from(o).max(f32::from(low)).min(f32::from(high)));
     bounds.origin.x = clamp(bounds.origin.x, usable.origin.x, usable.right() - bounds.size.width);
     bounds.origin.y = clamp(bounds.origin.y, usable.origin.y, usable.bottom() - bounds.size.height);
+    // A half-point origin makes AppKit grow the window by a point when aligning to pixels.
+    bounds.origin = bounds.origin.map(|v| v.round());
     (Some(display.id()), bounds)
+}
+
+/// Whether a window should open maximized: explicit saved state wins; otherwise when
+/// `default_max` is true and no prior geometry exists, default to maximized.
+fn should_maximize(default_max: bool, fixed: bool, saved_maximized: Option<bool>, has_geometry: bool) -> bool {
+    if fixed || cfg!(target_family = "wasm") { return false }
+    saved_maximized.unwrap_or(default_max && !has_geometry)
+}
+
+/// Resolve a window class's display and bounds from session memory (`mem`) falling back to saved settings.
+fn window_placement(
+    mem: Option<&WindowSlot>,
+    saved: WindowSlot,
+    default_max: bool,
+    scripted: bool,
+    cx: &App,
+) -> (Option<DisplayId>, WindowBounds) {
+    let size_opt = mem.and_then(|s| s.size).or(saved.size);
+    let (saved_origin, saved_display) = saved.pos.map_or((None, None), |(o, d)| (Some(o), d));
+    let origin_opt = mem.and_then(|s| s.pos.as_ref().map(|(o, _)| *o)).or(saved_origin);
+    let display_opt = mem.and_then(|s| s.pos.as_ref().and_then(|(_, d)| d.clone())).or(saved_display);
+    let max_opt = mem.and_then(|s| s.maximized).or(saved.maximized);
+    let s = size_opt.unwrap_or_else(|| first_window_size(cx));
+    let wanted = size(px(s[0].max(480.)), px(s[1].max(480.)));
+    let (display_id, bounds) = placed_window_bounds(wanted, origin_opt, display_opt.as_deref(), cx);
+    let fixed = scripted || std::env::var_os("QUIET_MD_WINDOW").is_some();
+    let max = should_maximize(default_max, fixed, max_opt, size_opt.is_some() || origin_opt.is_some());
+    (display_id, if max { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) })
+}
+
+/// The main window's frame and maximized state, plus the display whose corner it is measured from.
+pub fn main_window_placement(for_files: bool, scripted: bool, cx: &App) -> (Option<DisplayId>, WindowBounds) {
+    let saved = cx.try_global::<crate::shared_store::SharedStore>().map(|s| s.settings());
+    let slot = saved.map(|s| WindowSlot {
+        size: s.window_size,
+        pos: s.window_origin.map(|o| (o, s.window_display)),
+        maximized: s.window_maximized,
+    }).unwrap_or_default();
+    let mem = cx.try_global::<Sizes>().map(|s| &s.main);
+    window_placement(mem, slot, for_files, scripted, cx)
+}
+
+/// A standalone local Markdown file window's frame and maximized state.
+fn local_file_window_placement(scripted: bool, cx: &App) -> (Option<DisplayId>, WindowBounds) {
+    let saved = cx.try_global::<crate::shared_store::SharedStore>().map(|s| s.settings());
+    let slot = saved.map(|s| WindowSlot {
+        size: s.local_file_window_size,
+        pos: s.local_file_window_origin.map(|o| (o, s.local_file_window_display)),
+        maximized: s.local_file_window_maximized,
+    }).unwrap_or_default();
+    let mem = cx.try_global::<Sizes>().map(|s| &s.local_file);
+    window_placement(mem, slot, true, scripted, cx)
 }
 
 /// The main window's size: last used, or 1280 × 800 (also before there is a library).
@@ -329,7 +490,7 @@ fn set(id: u32, combo: &str, _: &mut App) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Frame, Opener, Sizes, new_window_sidebar, new_window_size, remembered};
+    use super::{Frame, Opener, Sizes, WindowSlot, new_window_sidebar, new_window_size, remembered, should_maximize};
     use gpui::{point, px, size};
     const MAIN: [f32; 2] = [1280., 800.];
 
@@ -356,12 +517,42 @@ mod tests {
     #[test]
     fn only_its_own_kind_of_window_writes_a_size_down() {
         let at = |x: f32, w: f32| gpui::Bounds { origin: point(px(x), px(40.)), size: size(px(w), px(700.)) };
-        let start = Sizes { quick: Some([640., 800.]), main: Some(MAIN), main_pos: Some(([10., 20.], Some("d".into()))) };
-        // a document's window resized or moved: neither the quick note's size nor the main window's frame
-        assert_eq!(remembered(start.clone(), Frame::Document, at(300., 900.), None), start);
-        let quick = remembered(start.clone(), Frame::Quick, at(300., 900.), None);
-        assert_eq!((quick.quick, quick.main, quick.main_pos.clone()), (Some([900., 700.]), start.main, start.main_pos.clone()));
-        let main = remembered(start.clone(), Frame::Main, at(300., 1000.), Some("e".into()));
-        assert_eq!((main.quick, main.main, main.main_pos), (start.quick, Some([1000., 700.]), Some(([300., 40.], Some("e".into())))));
+        let start = Sizes {
+            quick: Some([640., 800.]),
+            main: WindowSlot { size: Some(MAIN), pos: Some(([10., 20.], Some("d".into()))), maximized: Some(false) },
+            local_file: WindowSlot { size: Some([960., 720.]), pos: Some(([50., 60.], Some("l".into()))), maximized: Some(true) },
+        };
+        // a document's window resized or moved: neither quick note, main, nor local-file state changes
+        assert_eq!(remembered(start.clone(), Frame::Document, Some(at(300., 900.)), false, None), start);
+        let quick = remembered(start.clone(), Frame::Quick, Some(at(300., 900.)), false, None);
+        assert_eq!((quick.quick, quick.main, quick.local_file), (Some([900., 700.]), start.main.clone(), start.local_file.clone()));
+        let main = remembered(start.clone(), Frame::Main, Some(at(300., 1000.)), true, Some("e".into()));
+        assert_eq!(
+            (main.quick, main.main, main.local_file),
+            (start.quick, WindowSlot { size: Some([1000., 700.]), pos: Some(([300., 40.], Some("e".into()))), maximized: Some(true) }, start.local_file.clone())
+        );
+        // local file window keeps its own geometry & maximized state without touching main
+        let local = remembered(start.clone(), Frame::LocalFile, Some(at(120., 1100.)), false, Some("m".into()));
+        assert_eq!(
+            (local.main.clone(), local.local_file.clone()),
+            (start.main, WindowSlot { size: Some([1100., 700.]), pos: Some(([120., 40.], Some("m".into()))), maximized: Some(false) })
+        );
+        // maximized without normal bounds (e.g. macOS zoom) preserves prior normal size/origin
+        let zoomed = remembered(local.clone(), Frame::LocalFile, None, true, Some("m".into()));
+        assert_eq!(zoomed.local_file, WindowSlot { maximized: Some(true), ..local.local_file });
+    }
+
+    #[test]
+    fn external_md_defaults_to_maximized_then_remembers_state() {
+        // Standalone local Markdown file window (default_max = true): maximized on first open, then remembers state
+        assert!(should_maximize(true, false, None, false));
+        assert!(!should_maximize(true, false, Some(false), true));
+        assert!(should_maximize(true, false, Some(true), true));
+        assert!(!should_maximize(true, true, None, false));
+        // Main window: normal first launch stays windowed; external-file launch with no history defaults to maximized
+        assert!(!should_maximize(false, false, None, false));
+        assert!(should_maximize(false, false, Some(true), true));
+        assert!(!should_maximize(false, false, Some(false), true));
+        assert!(!should_maximize(true, false, None, true));
     }
 }

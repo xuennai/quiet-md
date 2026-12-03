@@ -101,18 +101,18 @@ This approach copies the entire document at each history step. A historical benc
 | `model.rs` | Document model, inline object types and `display_title` |
 | `docxml.rs` | DocxXML parsing and serialization, including `to_inline` for inline objects |
 | `store.rs` | Library I/O, index recovery, trash, settings and `image_path` |
-| `shown.rs` | What a folder shows: the files it lists (`LIBRARY_FILES`, checked by content for `.xml` and `.sqlite`), the folders the scan does not go into (`skips_dir`), the `.gitignore` subset (`Ignore`) and the look before 添加文件夹 (`survey`). See FORMAT.md, "What a folder shows" |
+| `shown.rs` | What a folder shows: the files it lists (`LIBRARY_FILES`, checked by content for `.xml` and `.sqlite`), the folders the scan does not go into (`skips_dir`), per-folder `.gitignore` rules compiled by the `ignore` crate (`Ignore`) and the look before 添加文件夹 (`survey`). See FORMAT.md, "What a folder shows" |
 | `guides.rs` / `guide_import.rs` | The 开始指南 built into the binaries (`build.rs` embeds `shared-mock/library` and `library-zh`), and `Store::import_guides`: 设置 › 关于 › 导入最新的开始指南 and `quiet guide import`, the guides as a new folder at a library's top with ids of their own, their pictures beside the ones there (`.assets/guides-2/` and what names them rewritten when a file of the same name differs) |
 | `across.rs` | A page or folder moved into another top-level folder (`Store::move_across`): files renamed or copied over, ids and index fields kept, pictures copied into the target's `.assets/`, mentions across the edge written by id; see the last section |
 | `pins.rs` | 置顶's own order across every top-level folder: each pin's `pin_order` key, new pins on top, keys for a drag that move only the moved pin. See docs/FORMAT.md |
 | `top_folders.rs` | `TopFolders`: the top-level folders the sidebar lists (`TopFolder`, each its own `Store` and `.quiet/`), this computer's list of them (`folders.json`), nesting checks and ids unique across them. See docs/design/workspaces.md |
-| `paste.rs` | HTML and Markdown to blocks, shared by paste and import |
-| `markdown.rs` | Markdown export |
+| `paste.rs` | Markdown to blocks with pulldown-cmark events and Quiet's editing extensions, and HTML to native blocks through html5ever |
+| `markdown.rs` | Markdown export and in-place saves. Blocks from one HTML fragment share a source range so an unrelated edit can keep the fragment verbatim. |
 | `clip_html.rs` | Copied blocks as HTML for other apps, and Windows' CF_HTML envelope (written on copy, unwrapped on paste) |
 | `lang.rs` | Code language table |
 | `spacing.rs` | Where a space goes between 汉字 and Latin letters or digits (盘古之白), for typing with the preference on and Edit › 整理本文空格 |
 | `palette.rs` | RGBA text, background and callout palettes independent of GPUI. `theme.rs` converts them to GPUI colors. |
-| `time.rs` | Date conversion, local timezone and current time |
+| `time.rs` | Civil dates and system time zone conversion through Jiff, with a wall clock shared by native and web builds |
 | `editor/core.rs` | Editing engine |
 | `editor/table_ops.rs` | Table operations and cell selection (`CellSel`) |
 | `editor/vim.rs` | Vim 编辑模式's state machine: modes, motions, operators, text objects, counts, register, `.` repeat and Flash targets, editing only through `Core` |
@@ -129,9 +129,9 @@ Whiteboard and history modules in core:
 | Lines and text | `linear`, `binding`, `elbow`, `heading`, `arrow_text`, `text`, `text_wrapping`, `text_measure`, `text_edit`, `list_marker` |
 | Undo and actions | `history` (store, delta, history), `actions.rs` and `actions/` (one function per upstream action) |
 | Output | `display` (shared backend display list), `export_svg` |
-| `remote/` | Git sync without git (docs/design/sync.md §2.1): `SyncRemote` and its GitHub REST client (`github.rs`, HTTP through curl in `curl.rs`, tarballs in `tar.rs`), an in-memory `FakeRemote`, and `engine.rs`, one pull → merge → push of a folder; not wired into the app yet |
+| `remote/` | Git sync without git (docs/design/sync.md §2.1): `SyncRemote` and its GitHub REST client (`github.rs`, HTTP through curl in `curl.rs`, tarballs read with `tar` and `flate2` in `tar.rs`), an in-memory `FakeRemote`, and `engine.rs`, one pull → merge → push of a folder; not wired into the app yet |
 | `versions.rs` | Directory-indexed document snapshots, throttling, quotas and trash integration |
-| `diff.rs` / `changes.rs` | Dependency-free line LCS and block-level LCS for snapshot highlighting |
+| `diff.rs` / `changes.rs` | Myers diff via `similar` for line comparisons and block highlights. Sync and Markdown saving use the same ordered exact matches. |
 | `merge.rs` | Three-way merge of two versions of a document by block, for sync (docs/design/sync.md §3.2); not wired into the app yet |
 
 ### Application (`src/`)

@@ -12,6 +12,7 @@ authors = ["s1dashu"]
 [dependencies]
 anyhow = "1.0.104"
 base64 = "0.22"
+crc32fast = "1.5"
 dirs = "7.0.0"
 quick-xml = "0.37"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -25,8 +26,16 @@ rustc-hash = "2.1"
 web-time = { version = "1", features = ["serde"] }
 html5ever = "0.27"
 markup5ever_rcdom = "0.3"
+percent-encoding = "2.3"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+similar = { version = "3.2", default-features = false }
 miniz_oxide = "0.9"
 sha1_smol = "1.0"
+jiff = "1.0"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4.46", default-features = false }
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
+ignore = "0.4.35"
 
 # The 数据表 file (`table::sqlite`); bundled, so the three platforms carry the same SQLite.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
@@ -38,7 +47,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 uuid = { version = "1.28.0", features = ["v4", "js"] }
-js-sys = "0.3"
+jiff = { version = "1.0", features = ["js"] }
 
 [lints]
 workspace = true

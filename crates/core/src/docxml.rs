@@ -278,6 +278,7 @@ fn parse_block(e: &Element, out: &mut Vec<Block>) {
                     width: e.attr("width").and_then(|v| v.parse().ok()),
                     height: e.attr("height").and_then(|v| v.parse().ok()),
                     caption: e.attr("caption").filter(|c| !c.is_empty()).map(str::to_string),
+                    link: e.attr("link").filter(|l| !l.is_empty()).map(str::to_string),
                     crop: e.attr("crop").and_then(parse_crop),
                 },
                 RichText::default(),
@@ -555,6 +556,10 @@ pub fn to_inline(kind: InlineKind) -> Inline {
         }
         InlineKind::DocLink(l) => format!("<cite type=\"doc\" doc-id=\"{}\" file-type=\"docx\">{}</cite>", esc_attr(&l.id), esc(&l.title)),
         InlineKind::Footnote(id) => format!("<footnote-ref id=\"{}\"/>", esc_attr(id)),
+        InlineKind::Script { sup, text } => {
+            let tag = if *sup { "sup" } else { "sub" };
+            format!("<{tag}>{}</{tag}>", esc(text))
+        }
         InlineKind::Other { tag } => format!("<{tag}/>"),
     };
     // Read back, so that both halves are exactly what a reload will give.
@@ -603,6 +608,10 @@ fn inline_of(e: &Element) -> Inline {
             e.attr("doc-id").or_else(|| e.attr("href")).map(|id| InlineKind::DocLink(InlineDocLink { id: id.to_string(), title: code_text(&e.children) }))
         }
         "footnote-ref" => e.attr("id").filter(|id| !id.is_empty()).map(|id| InlineKind::Footnote(id.to_string())),
+        "sup" | "sub" => {
+            let text = code_text(&e.children);
+            (!text.is_empty()).then(|| InlineKind::Script { sup: e.name == "sup", text })
+        }
         _ => None,
     };
     Inline { kind: kind.unwrap_or_else(|| InlineKind::Other { tag: e.name.clone() }), xml: serialize_el(e) }
@@ -927,7 +936,7 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             let view = if f.view == FileView::Preview { "Preview" } else { "Card" };
             s.push_str(&format!("<figure view-type=\"{view}\"{al}>{}</figure>\n", source_xml(f)));
         }
-        BlockKind::Image { src_kind, src, width, height, caption, crop } => {
+        BlockKind::Image { src_kind, src, width, height, caption, link, crop } => {
             s.push_str(&format!("<img {}=\"{}\"", src_kind, esc_attr(src)));
             if let Some(w) = width {
                 s.push_str(&format!(" width=\"{}\"", fmt_num(*w)));
@@ -937,6 +946,9 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             }
             if let Some(c) = caption.as_ref().filter(|c| !c.is_empty()) {
                 s.push_str(&format!(" caption=\"{}\"", esc_attr(c)));
+            }
+            if let Some(link) = link.as_ref().filter(|l| !l.is_empty()) {
+                s.push_str(&format!(" link=\"{}\"", esc_attr(link)));
             }
             if let Some(c) = crop {
                 let v: Vec<String> = c.iter().map(|x| format!("{}", (x * 10000.).round() / 10000.)).collect();

@@ -17,9 +17,6 @@ pub enum Change {
     Changed,
 }
 
-/// Beyond this many text blocks the table (O(n·m)) is not worth the pause.
-const MAX_BLOCKS: usize = 2000;
-
 struct Row {
     id: BlockId,
     /// Blocks of a different kind are never "the same block, edited".
@@ -53,52 +50,18 @@ pub fn block_changes(old: &Document, new: &Document) -> Vec<(BlockId, Change)> {
     rows(&old.blocks, &mut a);
     rows(&new.blocks, &mut b);
     let (n, m) = (a.len(), b.len());
-    if n == 0 || m == 0 || n > MAX_BLOCKS || m > MAX_BLOCKS {
-        return if n == 0 { b.iter().map(|r| (r.id, Change::Added)).collect() } else { vec![] };
-    }
-    let w = m + 1;
-    let mut dp = vec![0u32; (n + 1) * w];
-    let same = |i: usize, j: usize| a[i].kind == b[j].kind && a[i].text == b[j].text;
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            dp[i * w + j] = if same(i, j) {
-                dp[(i + 1) * w + j + 1] + 1
-            } else {
-                dp[(i + 1) * w + j].max(dp[i * w + j + 1])
-            };
-        }
-    }
+    let a_keys: Vec<_> = a.iter().map(|r| (r.kind, r.text.as_str())).collect();
+    let b_keys: Vec<_> = b.iter().map(|r| (r.kind, r.text.as_str())).collect();
     let mut out = vec![];
-    let (mut removed, mut added): (Vec<usize>, Vec<usize>) = (vec![], vec![]);
-    let (mut i, mut j) = (0, 0);
-    while i < n && j < m {
-        if same(i, j) {
-            flush(&a, &b, &mut removed, &mut added, &mut out);
-            i += 1;
-            j += 1;
-        } else if dp[(i + 1) * w + j] >= dp[i * w + j + 1] {
-            removed.push(i);
-            i += 1;
-        } else {
-            added.push(j);
-            j += 1;
+    let (mut old, mut new) = (0, 0);
+    for (i, j) in crate::diff::equal_pairs(&a_keys, &b_keys).chain(std::iter::once((n, m))) {
+        for (k, row) in b[new..j].iter().enumerate() {
+            let paired = k < i - old && a[old + k].kind == row.kind;
+            out.push((row.id, if paired { Change::Changed } else { Change::Added }));
         }
+        (old, new) = (i + 1, j + 1);
     }
-    while i < n { removed.push(i); i += 1 }
-    while j < m { added.push(j); j += 1 }
-    flush(&a, &b, &mut removed, &mut added, &mut out);
     out
-}
-
-/// Removed and added runs at the same spot: pair by kind so a rewritten
-/// paragraph reads as changed rather than as two unrelated blocks.
-fn flush(a: &[Row], b: &[Row], removed: &mut Vec<usize>, added: &mut Vec<usize>, out: &mut Vec<(BlockId, Change)>) {
-    for (k, &j) in added.iter().enumerate() {
-        let paired = removed.get(k).is_some_and(|&i| a[i].kind == b[j].kind);
-        out.push((b[j].id, if paired { Change::Changed } else { Change::Added }));
-    }
-    removed.clear();
-    added.clear();
 }
 
 #[cfg(test)]

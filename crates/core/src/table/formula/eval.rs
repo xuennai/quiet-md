@@ -535,7 +535,7 @@ fn format_date(ms: i64, fmt: &str) -> String {
 fn day_no(ms: i64) -> i64 { ms.div_euclid(DAY_MS) }
 
 /// 0 = Monday … 6 = Sunday, of a day number.
-fn weekday(day: i64) -> i64 { (day + 3).rem_euclid(7) }
+fn weekday(day: i64) -> i64 { crate::time::weekday_of_days(day) as i64 }
 
 /// `months` later, on the same day of the month or its last.
 fn add_months(ms: i64, months: f64) -> Res<i64> {

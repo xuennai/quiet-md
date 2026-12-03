@@ -335,12 +335,18 @@ pub struct Editor {
     pub(super) file: super::file::FileUi,
     /// Numbers of auto-numbered headings, refreshed each frame.
     pub(super) heading_orders: rustc_hash::FxHashMap<BlockId, String>,
+    /// 1-based display numbers for top-level footnote definition blocks shown at the bottom of the page.
+    pub(super) footnote_orders: rustc_hash::FxHashMap<BlockId, usize>,
     /// (rows, cols) under the pointer in the "+" panel's table / column size picker.
     pub(super) size_pick: (usize, usize),
     pub modified: u64,
     pub created: u64,
     /// 阅读模式 (`reading.rs`), and the document as it was when it began.
     pub read_only: bool,
+    /// Markdown 源码视图 (`source_view.rs`): single monospace code block, no page chrome.
+    pub source_mode: bool,
+    /// Continuous zoom scale (`0.5..=3.0`) in Markdown 源码视图.
+    pub source_zoom: f32,
     /// A Markdown file: only what Markdown can hold is offered (no colors,
     /// alignment, callouts, columns, add-on blocks, icon or cover).
     pub markdown: bool,
@@ -572,10 +578,13 @@ impl Editor {
             img: super::image::ImageUi::new(window.window_handle(), cx),
             file: super::file::FileUi::new(),
             heading_orders: Default::default(),
+            footnote_orders: Default::default(),
             size_pick: (0, 0),
             modified,
             created: modified,
             read_only: false,
+            source_mode: false,
+            source_zoom: 1.,
             markdown: false,
             board_file: false,
             ro_doc: None,
@@ -689,11 +698,32 @@ impl Editor {
     }
 
     /// Pointer edits to an independent target must not scroll to an old caret.
-    pub(super) fn changed_preserving_viewport(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn changed_preserving_viewport(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.changed_with_scroll(ScrollIntent::PreserveViewport, window, cx);
     }
 
     fn changed_with_scroll(&mut self, intent: ScrollIntent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.source_mode {
+            // Keep source mode locked to a single Markdown code block (never let Backspace
+            // degrade an empty block to text or let the caret escape to the hidden TITLE).
+            let wrap = self.core.doc.blocks.first().and_then(|b| match b.kind {
+                BlockKind::Code { wrap, .. } => Some(wrap),
+                _ => None,
+            }).unwrap_or(true);
+            if self.core.doc.blocks.is_empty() {
+                self.core.doc.blocks.push(Block::new(
+                    BlockKind::Code { lang: "Markdown".into(), caption: None, wrap, show_code: true },
+                    RichText::plain(""),
+                ));
+            } else if !matches!(self.core.doc.blocks[0].kind, BlockKind::Code { .. }) {
+                self.core.doc.blocks[0].kind = BlockKind::Code { lang: "Markdown".into(), caption: None, wrap, show_code: true };
+            }
+            if self.core.sel.head.block == TITLE || self.core.sel.anchor.block == TITLE {
+                let b0 = self.core.doc.blocks[0].id;
+                let len = self.core.doc.blocks[0].text.len();
+                self.core.sel = Selection::caret(Pos::new(b0, self.core.sel.head.offset.min(len)));
+            }
+        }
         let reveal = intent == ScrollIntent::RevealCaret;
         // `$x$` typed delimiters first turns into an equation once the caret leaves it.
         self.core.equation_on_leave();
@@ -2102,6 +2132,13 @@ impl Editor {
         if self.cropping() {
             self.save_crop(false, window, cx);
         }
+        if self.source_mode {
+            if let Some(b) = self.core.doc.blocks.first() {
+                self.core.sel = Selection { anchor: Pos::new(b.id, 0), head: Pos::new(b.id, b.text.len()) };
+                self.changed(window, cx);
+            }
+            return;
+        }
         self.slash = None;
         self.core.select_all();
         self.toolbar_hidden = false;
@@ -2194,6 +2231,7 @@ impl Editor {
     }
 
     fn paste(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let plain = plain || self.source_mode;
         if !self.guard(window, cx) {
             return;
         }
@@ -3077,6 +3115,111 @@ impl Editor {
         self.changed(window, cx);
     }
 
+    /// Scroll the caret's line to `y` px below the viewport top on the next frame.
+    pub fn reveal_caret_at(&mut self, y: f32) {
+        self.reveal = Some((super::render::Reveal::At(y), 0));
+    }
+
+    /// Smoothly scale the source editor font & line height (50%–300%) while anchoring the current line.
+    pub fn set_source_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        let next = zoom.clamp(0.5, 3.0);
+        let prev = self.source_zoom;
+        if (next - prev).abs() > 0.0005 {
+            self.hold_position(next / prev);
+            self.source_zoom = next;
+            self.items_key = None;
+        }
+        self.show_zoom_badge((next * 100.).round() as u32, cx);
+    }
+
+    /// Caret's current vertical distance from the viewport top, if visible.
+    pub fn caret_viewport_y(&self) -> Option<f32> {
+        let view = self.list.viewport_bounds();
+        let h = self.core.sel.head;
+        let y = self.cache.borrow().get(&h.block).map(|l| l.position_for(h.offset).y)?;
+        (view.top()..=view.bottom()).contains(&y).then(|| f32::from(y - view.top()))
+    }
+
+    /// Top-level block index, its concatenated plain text, exact caret byte offset within that
+    /// plain text, and viewport Y position for character-accurate Preview → Source sync.
+    pub fn preview_sync_anchor(&self) -> (Option<usize>, String, usize, f32) {
+        let view = self.list.viewport_bounds();
+        let head = self.core.sel.head;
+        let caret_y = self.caret_viewport_y();
+        let visible_caret = head.block != TITLE
+            && (caret_y.is_some()
+                || self
+                    .block_bounds
+                    .borrow()
+                    .get(&head.block)
+                    .is_some_and(|b| b.bottom() > view.top() && b.top() < view.bottom()));
+        if visible_caret {
+            let top_ix = core::find_path(&self.core.doc.blocks, head.block).and_then(|p| match p.first() {
+                Some(core::Seg::Child(i)) => Some(*i),
+                _ => None,
+            });
+            if let Some(bi) = top_ix
+                && let Some(top_block) = self.core.doc.blocks.get(bi)
+            {
+                let (plain, sub_ranges) = collect_block_plain(top_block);
+                let plain_caret = sub_ranges
+                    .iter()
+                    .find(|(id, _)| *id == head.block)
+                    .map_or(0, |(_, r)| r.start + head.offset.min(r.end - r.start));
+                let y = caret_y.unwrap_or(120.).clamp(48., 520.);
+                return (Some(bi), plain, plain_caret, y);
+            }
+        }
+        let ix = self.list.logical_scroll_top().item_ix;
+        let top_ix = match self.items.get(ix) {
+            Some(super::render::Item::Block { path, .. }) => path.first().copied(),
+            Some(super::render::Item::ImageRow { parent, range, .. }) => parent.first().copied().or(Some(range.start)),
+            Some(super::render::Item::Below) => self.core.doc.blocks.len().checked_sub(1),
+            _ => None,
+        };
+        let plain = top_ix.and_then(|bi| self.core.doc.blocks.get(bi)).map(|b| collect_block_plain(b).0).unwrap_or_default();
+        (top_ix, plain, 0, 80.)
+    }
+
+    /// Concatenated visible plain text of top-level block `top_ix` (for Source → Preview mapping).
+    pub fn top_block_plain(&self, top_ix: usize) -> String {
+        self.core.doc.blocks.get(top_ix).map(|b| collect_block_plain(b).0).unwrap_or_default()
+    }
+
+    /// Place the caret at exact `plain_offset` inside top-level block `top_ix` (descending into
+    /// nested children or table cells) and reveal it at `viewport_y` px below the viewport top.
+    pub fn set_caret_in_top_block(&mut self, top_ix: usize, plain_offset: usize, viewport_y: f32, cx: &mut Context<Self>) {
+        let Some(top_block) = self.core.doc.blocks.get(top_ix) else { return };
+        let top_id = top_block.id;
+        let (_, sub_ranges) = collect_block_plain(top_block);
+        let picked = sub_ranges
+            .iter()
+            .find(|(_, r)| (r.start..=r.end).contains(&plain_offset))
+            .or_else(|| sub_ranges.iter().rfind(|(_, r)| r.start <= plain_offset))
+            .or_else(|| sub_ranges.first());
+        if let Some((sub_id, r)) = picked {
+            let sub_id = *sub_id;
+            let mut local = plain_offset.saturating_sub(r.start).min(r.end - r.start);
+            if let Some(rt) = self.core.text_of(sub_id) {
+                local = local.min(rt.len());
+                while local > 0 && !rt.text.is_char_boundary(local) {
+                    local -= 1;
+                }
+            }
+            self.core.block_sel = None;
+            self.core.cell_sel = None;
+            self.core.sel = Selection::caret(Pos::new(sub_id, local));
+            self.core.reveal_caret();
+            if self.core.set_code_folded(sub_id, false) {
+                self.keep_read_only_fold();
+            }
+            self.reveal_caret_at(viewport_y.clamp(24., 520.));
+            cx.notify();
+        } else {
+            self.scroll_to_block(top_id, cx);
+        }
+    }
+
     pub fn scroll_to_block(&mut self, id: BlockId, cx: &mut Context<Self>) {
         self.reveal = Some((super::render::Reveal::Block(id), 0));
         if let Some(u) = self.core.units().iter().find(|u| u.id == id) {
@@ -3315,6 +3458,36 @@ fn guard<A: Action, F: Fn(&mut Editor, &A, &mut Window, &mut Context<Editor>) + 
             cx.propagate()
         }
     })
+}
+
+/// Collect a top-level block's visible text (including nested children and table cells)
+/// concatenated with `'\n'`, together with each text-bearing block's `(BlockId, byte_range)`.
+fn collect_block_plain(b: &Block) -> (String, Vec<(BlockId, Range<usize>)>) {
+    fn walk(b: &Block, plain: &mut String, out: &mut Vec<(BlockId, Range<usize>)>) {
+        if b.kind.has_text() {
+            if !plain.is_empty() {
+                plain.push('\n');
+            }
+            let start = plain.len();
+            plain.push_str(&b.text.text);
+            out.push((b.id, start..plain.len()));
+        }
+        for c in &b.children {
+            walk(c, plain, out);
+        }
+        if let BlockKind::Table(t) = &b.kind {
+            for row in &t.rows {
+                for cell in row {
+                    for cb in &cell.blocks {
+                        walk(cb, plain, out);
+                    }
+                }
+            }
+        }
+    }
+    let (mut plain, mut out) = (String::new(), vec![]);
+    walk(b, &mut plain, &mut out);
+    (plain, out)
 }
 
 impl Editor { pub(crate) fn refresh_theme(&mut self) { self.items_key = None; self.menu = None; } }

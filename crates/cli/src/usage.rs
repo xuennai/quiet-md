@@ -21,7 +21,7 @@ const URL: &str = "https://telemetry.quiet.md/v1/cli";
 /// Days kept waiting to be sent (a computer offline for longer loses the oldest).
 const KEEP: usize = 31;
 /// The commands counted by name; anything else counts as `other`.
-const NAMES: &[&str] = &["ls", "find", "outline", "read", "blocks", "links", "check", "new", "mkdir", "insert", "replace", "delete", "move", "set",
+const NAMES: &[&str] = &["ls", "find", "outline", "read", "blocks", "links", "path", "check", "new", "mkdir", "insert", "replace", "delete", "move", "set",
     "rename", "mv", "rm", "table", "table add", "table update", "table delete", "table import", "table field", "table view", "table new", "table rename", "table remove", "board", "board add", "board rm", "history", "restore", "trash",
     "untrash", "import", "run", "call", "skill", "help", "telemetry", "mcp", "folders", "folders add", "folders remove", "open", "pin", "unpin", "duplicate", "guide import"];
 

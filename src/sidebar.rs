@@ -14,9 +14,9 @@ use gpui::{prelude::FluentBuilder, *};
 const ROW_MENU_W: f32 = crate::design::menu_w::SM;
 const ROW_ITEM: f32 = crate::design::menu::ROW_H;
 const ROW_DIVIDER: f32 = crate::design::menu::SEP_H;
-const ROW_ITEMS: usize = 9;
+const ROW_ITEMS: usize = 11;
 const ROW_DIVIDERS: usize = 2;
-const DOWNLOAD_INDEX: usize = 5;
+const DOWNLOAD_INDEX: usize = 7;
 const DIVIDERS_BEFORE_DOWNLOAD: usize = 1;
 
 const fn row_menu_height(items: usize, dividers: usize) -> f32 {
@@ -27,8 +27,8 @@ const fn row_sub_top(menu_top: f32) -> f32 {
     menu_top + DOWNLOAD_INDEX as f32 * ROW_ITEM + DIVIDERS_BEFORE_DOWNLOAD as f32 * ROW_DIVIDER
 }
 
-const _: () = assert!(row_menu_height(ROW_ITEMS, ROW_DIVIDERS) == 313.);
-const _: () = assert!(row_sub_top(0.) == 168.5);
+const _: () = assert!(row_menu_height(ROW_ITEMS, ROW_DIVIDERS) == 377.);
+const _: () = assert!(row_sub_top(0.) == 232.5);
 
 /// Sidebar geometry (measured from the window edge), shared by the
 /// document sidebar and 设置's: selection pills start 14pt in, every row is
@@ -823,6 +823,8 @@ impl Workspace {
                         cx.notify();
                     })),
             )
+            // 复制路径, 复制相对路径 (#549): the file an AI tool opens
+            .children(crate::copy_path::items(&m.id, true, cx).into_iter().map(|i| i.on_hover(set_sub(false))))
             .child(
                 item("rm-pin", if pinned { "pin-off" } else { "pin" }, if pinned { crate::settings::text("从“置顶”移除") } else { crate::settings::text("添加到“置顶”") })
                     .on_hover(set_sub(false))
@@ -873,8 +875,9 @@ impl Workspace {
         if m.sub {
             let record = self.row_sub_bounds.clone();
             record.set(None);
-            // Level the submenu's first item with 下载.
-            let top = row_sub_top(menu_top + extra as f32 * ROW_ITEM);
+            // Level the submenu's first item with 下载: only 新建子文档 comes before it
+            // (转换为 Markdown is after it).
+            let top = row_sub_top(menu_top + usize::from(child) as f32 * ROW_ITEM);
             let menu_w = ROW_MENU_W;
             let left = match corner {
                 Anchor::TopRight | Anchor::BottomRight => origin.x - px(menu_w),

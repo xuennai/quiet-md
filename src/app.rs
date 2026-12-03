@@ -211,6 +211,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-alt-b", ToggleSidebar, None),
         KeyBinding::new("cmd-\\", ToggleSidebar, None),
         KeyBinding::new("cmd-shift-b", RevealInSidebar, None),
+        KeyBinding::new(crate::copy_path::KEYS[0], crate::copy_path::CopyPath, None),
+        KeyBinding::new(crate::copy_path::KEYS[1], crate::copy_path::CopyRelativePath, None),
         KeyBinding::new("cmd-j", FocusSearch, None),
         KeyBinding::new("cmd-f", FindInDoc, None),
         KeyBinding::new("cmd-shift-h", ReplaceInDoc, None),
@@ -259,6 +261,7 @@ pub fn bind_keys(cx: &mut App) {
         let _ = h.update(cx, |ws, _, cx| ws.set_pref(|p| p.appearance = to.into(), cx));
     }));
     crate::modes::bind_keys(cx);
+    crate::source_view::bind_keys(cx);
     crate::typewriter::bind_keys(cx);
     crate::editor::vim::bind_keys(cx);
     crate::zoom::bind_keys(cx);
@@ -274,9 +277,15 @@ pub fn quit(cx: &mut App) {
         .windows()
         .into_iter()
         .filter_map(|w| w.downcast::<Workspace>())
-        .map(|w| w.update(cx, |ws, _, cx| ws.save_before(cx, |_, _, cx| cx.defer(quit))).unwrap_or(false))
+        .map(|w| w.update(cx, |ws, window, cx| {
+            ws.remember_window_bounds(window, cx);
+            ws.remember_scroll(cx);
+            ws.flush_view_state();
+            ws.save_before(cx, |_, _, cx| cx.defer(quit))
+        }).unwrap_or(false))
         .fold(true, |ready, saved| ready & saved);
     if ready {
+        crate::quick_note::persist(cx);
         cx.quit();
     }
 }
@@ -431,6 +440,10 @@ pub struct Workspace {
     /// A main window opened unseen to take Markdown files from outside the library (#523): it closes
     /// once their own windows are up, and shows only for what belongs in it (`open_paths`).
     pub(crate) for_files: bool,
+    /// Opened with `WindowBounds::Maximized`: wait briefly for the platform's async maximize
+    /// (`ShowWindowAsync(SW_MAXIMIZE)` on Windows) before recording a transient `Windowed` frame.
+    pub(crate) start_maximized: bool,
+    awaiting_maximize_until: Option<Instant>,
     pub folder_current: Option<String>,
     /// The 新建 menu open: the folder it creates in, where it hangs, and the "+" it hangs from (its
     /// key), which shows open by that key rather than by matching where it now sits.
@@ -474,6 +487,8 @@ pub struct Workspace {
     pub doc_info: Option<DocInfo>,
     /// 版本历史 drawer, open for `HistoryView::id`.
     pub history: Option<crate::history::HistoryView>,
+    /// Markdown 源码视图 (`src/source_view.rs`), shown in place of `self.editor` when active.
+    pub source_view: Option<crate::source_view::SourceView>,
     /// A snapshot is on screen: the editor state to put back, and which one.
     pub preview: Option<crate::history::Preview>,
     /// 命名版本: the row's name being typed.
@@ -589,17 +604,45 @@ impl Workspace {
     }
 
     pub fn new_window(quick: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::build_window(quick, None, None, window, cx)
+        let frame = if quick { crate::quick_note::Frame::Quick } else { crate::quick_note::Frame::Main };
+        Self::build_window(quick, frame, None, None, window, cx)
     }
 
     /// A window of its own for `document` (`None`: a new quick note); its sidebar as `opener`'s.
     pub fn new_document_window(document: Option<String>, opener: Option<crate::quick_note::Opener>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::build_window(true, document, opener, window, cx)
+        let frame = if document.is_some() { crate::quick_note::Frame::Document } else { crate::quick_note::Frame::Quick };
+        Self::build_window(true, frame, document, opener, window, cx)
     }
 
-    fn build_window(quick: bool, document: Option<String>, opener: Option<crate::quick_note::Opener>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        use crate::quick_note::Frame;
-        let frame = if !quick { Frame::Main } else if document.is_some() { Frame::Document } else { Frame::Quick };
+    /// A standalone window for a local Markdown file outside the library.
+    pub fn new_local_file_window(document: String, opener: Option<crate::quick_note::Opener>, start_maximized: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut ws = Self::build_window(true, crate::quick_note::Frame::LocalFile, Some(document), opener, window, cx);
+        ws.expect_maximized(start_maximized);
+        ws
+    }
+
+    /// Mark that this window was opened maximized and arm a brief grace window against
+    /// pre-maximize transient `Windowed` bounds events while async maximize completes.
+    pub(crate) fn expect_maximized(&mut self, maximized: bool) {
+        self.start_maximized = maximized;
+        self.awaiting_maximize_until = maximized.then(|| Instant::now() + Duration::from_millis(800));
+    }
+
+    /// Remember this window's bounds and maximized state unless it is still unseen for incoming
+    /// files or waiting for its initial async maximize to land.
+    pub(crate) fn remember_window_bounds(&mut self, window: &Window, cx: &mut App) {
+        if self.for_files { return }
+        let wb = window.window_bounds();
+        let is_max = matches!(wb, WindowBounds::Maximized(_)) || (!matches!(wb, WindowBounds::Fullscreen(_)) && window.is_maximized());
+        if is_max {
+            self.awaiting_maximize_until = None;
+        } else if self.awaiting_maximize_until.is_some_and(|until| Instant::now() < until) {
+            return;
+        }
+        crate::quick_note::remember(window, self.frame, cx);
+    }
+
+    fn build_window(quick: bool, frame: crate::quick_note::Frame, document: Option<String>, opener: Option<crate::quick_note::Opener>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::settings::load();
         crate::settings::check_fonts(cx);
         // 文档字体's download list shows progress and what arrived.
@@ -633,7 +676,7 @@ impl Workspace {
             cx.subscribe(&settings_filter, |_, _, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { cx.notify(); }),
             cx.subscribe(&quick_path_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.clone(); w.set_pref(|p| p.quick_note_path = t, cx); }),
             cx.subscribe(&quick_name_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.clone(); w.set_pref(|p| p.quick_note_name = t, cx); }),
-            cx.observe_window_bounds(window, |this, window, cx| crate::quick_note::remember(window, this.frame, cx)),
+            cx.observe_window_bounds(window, |this, window, cx| this.remember_window_bounds(window, cx)),
             // What had the keys is gone (a menu closed under them): back to whoever had them before it,
             // else the nearest thing around it, else the window's own keys (`sidebar_keys`).
             cx.on_focus_lost(window, |this, window, cx| if !crate::design::focus::restore(window, cx) {
@@ -698,14 +741,16 @@ impl Workspace {
             }),
         ];
         let this = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            crate::quick_note::persist(cx);
-            this.update(cx, |w, cx| {
-                w.cancel_shortcut_recording(cx); w.flush_view_state();
+        window.on_window_should_close(cx, move |window, cx| {
+            let saved = this.update(cx, |w, cx| {
+                w.remember_window_bounds(window, cx);
+                w.cancel_shortcut_recording(cx); w.remember_scroll(cx); w.flush_view_state();
                 let saved = w.save_before(cx, |w, window, cx| { w.drop_blank_quick_note(cx); window.remove_window() });
                 if saved { w.drop_blank_quick_note(cx); }
                 saved
-            }).unwrap_or(true)
+            }).unwrap_or(true);
+            crate::quick_note::persist(cx);
+            saved
         });
         if !quick { crate::settings::watch_themes(cx); }
         // A file written into the library from outside (a model writing a
@@ -812,6 +857,8 @@ impl Workspace {
             keyboard_inset: 0.,
             sidebar_auto_hidden: false,
             for_files: false,
+            start_maximized: false,
+            awaiting_maximize_until: None,
             sidebar_drag: false,
             folder_current: None,
             create_menu: None,
@@ -837,6 +884,7 @@ impl Workspace {
             doc_sub_bounds: Rc::new(Cell::new(None)),
             doc_info: None,
             history: None,
+            source_view: None,
             preview: None,
             version_rename: None,
             synced_note_generation: 0,
@@ -1118,6 +1166,7 @@ impl Workspace {
         // A snapshot is on screen: back to the live document before anything
         // else touches the editor.
         if self.history.is_some() { self.close_history(cx); }
+        if self.source_view.is_some() { self.close_source_view(true, Some(window), cx); }
         // 阅读位置: remember where the document being left was, before the
         // editor is swapped out.
         self.remember_scroll(cx);
@@ -1195,8 +1244,9 @@ impl Workspace {
             let core = peer.read(cx).core.clone();
             editor.update(cx, |e, cx| e.receive_document(&core, cx));
         }
-        // 阅读位置: back to where this document was left, on its first frame.
-        let top = self.store.scroll_top(id);
+        // 阅读位置: back to where a library note was left, on its first frame.
+        // Standalone local files opened from Explorer/Finder start at the top.
+        let top = if meta.as_ref().is_some_and(|m| m.local()) { None } else { self.store.scroll_top(id) };
         editor.update(cx, |e, _| e.restore_top = top);
         self.editor_sub = Some(cx.subscribe_in(&editor, window, |this, _, ev: &EditorEvent, window, cx| match ev {
             EditorEvent::Changed => {
@@ -1327,7 +1377,10 @@ impl Workspace {
 
     /// ⌘W: the window goes once its note is saved (an empty 快速笔记 to the 回收站 first).
     pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_window_bounds(window, cx);
         crate::quick_note::persist(cx);
+        self.remember_scroll(cx);
+        self.flush_view_state();
         if self.save_before(cx, |w, window, cx| { w.drop_blank_quick_note(cx); window.remove_window() }) { self.drop_blank_quick_note(cx); window.remove_window(); }
     }
 
@@ -1519,6 +1572,7 @@ impl Workspace {
     pub fn show_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.cancel_shortcut_recording(cx);
         self.close_history(cx);
+        if view != View::Doc && self.source_view.is_some() { self.close_source_view(true, None, cx); }
         // 阅读位置: leaving the document with ⌘H or 回收站 also counts.
         if view != View::Doc { self.remember_scroll(cx) }
         // 设置's 返回 goes back here. 回收站 sits in 设置's sidebar: going there and back keeps it.
@@ -1748,7 +1802,7 @@ impl Workspace {
     /// Edits here go first, as a save: one that finds the file changed refuses
     /// to write over it (保存失败: 重试, 另存副本, 重新载入), a document and a 画板 alike.
     fn refresh_external(&mut self, on_stack: Option<gpui::WindowId>, cx: &mut Context<Self>) -> bool {
-        if self.preview.is_some() || self.store.file_task_busy() || self.tree_writes_pending() || matches!(self.confirm, Some(Confirm::SaveFailed)) { return false }
+        if self.preview.is_some() || self.source_view.is_some() || self.store.file_task_busy() || self.tree_writes_pending() || matches!(self.confirm, Some(Confirm::SaveFailed)) { return false }
         let Some(id) = self.current.clone() else { return true };
         if !self.unsaved { self.follow_moved_links(cx); }
         if self.store.kind(&id) == crate::store::DocKind::Table { return true }
@@ -1787,7 +1841,7 @@ impl Workspace {
 
     /// All live views share the store's save baseline, so install the accepted
     /// revision in each of them before a sibling's pending autosave can run.
-    fn adopt_external(&mut self, id: &str, doc: crate::model::Document, cx: &mut Context<Self>) {
+    pub(crate) fn adopt_external(&mut self, id: &str, doc: crate::model::Document, cx: &mut Context<Self>) {
         let core = crate::editor::core::Core::new(doc);
         let install = |w: &mut Self, cx: &mut Context<Self>| {
             if let Some(p) = &mut w.preview { p.core = core.clone(); }
@@ -1818,6 +1872,7 @@ impl Workspace {
     /// the top bar shows the error.
     pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
         self.save_task = None;
+        if self.source_view.is_some() && !self.save_source_view(cx) { return false }
         // 数据库 write their own files; a cell still being edited goes in first (leaving the page drops its view)
         if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.commit_tables(cx)); }
         crate::table::flush_all(cx);
@@ -2262,6 +2317,18 @@ impl Workspace {
                             .tip_label(crate::shortcuts::keys(crate::settings::text("搜索(⌘ + J)")).into(), TipSide::Below)
                             .on_click(cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(FocusSearch), cx))),
                     )
+                    .when(self.can_source_view(cx) || self.source_view.is_some(), |d| {
+                        let on = self.source_view.is_some();
+                        d.child(
+                            seg("doc-source", "code")
+                                .selected(on)
+                                .tip(
+                                    if on { crate::settings::tr("返回预览", "Back to preview") } else { crate::settings::tr("Markdown 源码", "Markdown source") },
+                                    Some(crate::shortcuts::hint("workspace::ToggleSource", "⌘ + E")),
+                                )
+                                .on_click(cx.listener(|w, _, window, cx| w.toggle_source_view(window, cx))),
+                        )
+                    })
                     .when(self.current.is_some(), |d| {
                         d.child(
                             // No tooltip while its dropdown is open; the menu hangs
@@ -2393,6 +2460,7 @@ impl Render for Workspace {
                 .flex_col()
                 .child(if self.focus_mode.on() { self.focus_bar(cx) } else { crate::regions::part(div().flex_none(), &self.parts.header, &self.focus).child(self.top_bar(f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. }, cx)).into_any_element() })
                 .children(self.render_history_banner(cx))
+                .children(self.render_source_banner(cx))
                 .child(
                     div()
                         .flex_1()
@@ -2404,7 +2472,7 @@ impl Render for Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .h_full()
-                                .children(self.editor.clone())
+                                .children(self.source_view.as_ref().map(|sv| sv.editor.clone()).or_else(|| self.editor.clone()))
                                 .children(self.editor.is_none().then(|| self.opening_placeholder(cx)).flatten()),
                         )
                         .children(self.render_shortcuts(cx)),
@@ -2423,7 +2491,13 @@ impl Render for Workspace {
         // surface beside it; a faint shade along the plane's left edge parts
         // the two (no gutter, radius or border).
         // A document sits on its theme's page colour.
-        let page = if self.view == View::Doc { crate::editor_theme::Theme::bg_body() } else { Theme::bg_body() };
+        let page = if self.view == View::Doc && self.source_view.is_some() {
+            gpui::rgb(if crate::theme::dark() { 0x1e1e1e } else { 0xffffff }).into()
+        } else if self.view == View::Doc {
+            crate::editor_theme::Theme::bg_body()
+        } else {
+            Theme::bg_body()
+        };
         // The first listing still running, or fading out (`loading`): its layer over the page.
         crate::loading::drawn(cx);
         let load = crate::loading::phase(cx);
@@ -2441,7 +2515,8 @@ impl Render for Workspace {
             // margins, the backlinks): the page has them again, its caret where it was (VS Code's editor
             // group, clicked after the Explorer).
             .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| {
-                if w.view == View::Doc && w.sidebar_keys(window, cx) && let Some(ed) = &w.editor { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
+                let active_ed = w.source_view.as_ref().map(|sv| &sv.editor).or(w.editor.as_ref());
+                if w.view == View::Doc && w.sidebar_keys(window, cx) && let Some(ed) = active_ed { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
             }))
             // Files from the Finder dropped on a folder's page are imported there.
             .when(matches!(self.view, View::Default | View::Folder), |d| d
@@ -2462,7 +2537,8 @@ impl Render for Workspace {
             // the click that brings the window back (#59). Runs before the
             // root takes focus; anything inside that takes focus did so first.
             .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| {
-                if w.view == View::Doc && w.editor.as_ref().is_some_and(|e| e.read(cx).focus.is_focused(window)) { window.prevent_default(); }
+                let active_ed = w.source_view.as_ref().map(|sv| &sv.editor).or(w.editor.as_ref());
+                if w.view == View::Doc && active_ed.is_some_and(|e| e.read(cx).focus.is_focused(window)) { window.prevent_default(); }
             }))
             .relative()
             .size_full()
@@ -2500,6 +2576,8 @@ impl Render for Workspace {
                 w.set_sidebar(open, cx);
             }))
             .on_action(cx.listener(|w, _: &RevealInSidebar, window, cx| w.reveal_current(window, cx)))
+            .on_action(cx.listener(|w, _: &crate::copy_path::CopyPath, _, cx| w.copy_current_path(false, cx)))
+            .on_action(cx.listener(|w, _: &crate::copy_path::CopyRelativePath, _, cx| w.copy_current_path(true, cx)))
             .on_action(cx.listener(|w, _: &FindInDoc, window, cx| w.find_in_doc(false, window, cx)))
             .on_action(cx.listener(|w, _: &ReplaceInDoc, window, cx| {
                 let replace = !w.reading();
@@ -2507,6 +2585,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|w, _: &crate::modes::EditMode, window, cx| w.set_mode(false, window, cx)))
             .on_action(cx.listener(|w, _: &crate::modes::ReadMode, window, cx| w.set_mode(true, window, cx)))
+            .on_action(cx.listener(|w, _: &crate::source_view::ToggleSource, window, cx| w.toggle_source_view(window, cx)))
             .on_action(cx.listener(|w, _: &crate::typewriter::ToggleTypewriter, _, cx| w.set_typewriter(!crate::settings::typewriter(), true, cx)))
             .on_action(cx.listener(|w, _: &crate::editor::vim::ToggleVim, _, cx| w.toggle_vim(cx)))
             .on_action(cx.listener(|w, _: &crate::zoom::ZoomInText, _, cx| w.zoom_text(Some(true), cx)))

@@ -1,0 +1,406 @@
+/*
+ * Quiet document theme: GitHub
+ *
+ * Based on GitHub Primer / github-markdown-css (MIT): crisp #1F2328 text on white
+ * (automatically adapted to GitHub dark mode), 16/24 typography, 896px README column,
+ * GitHub blue (#0969DA) links, soft rounded inline code chips, clean #F6F8FA code blocks
+ * without line numbers, 4px muted quote rules, solid dividers, thin table borders and
+ * GitHub Primer syntax highlighting.
+ *
+ * Each property shows its current value. Save edits to see them immediately.
+ * See docs/THEMES.md for selectors and properties.
+ */
+
+:root {
+  --theme-name: "GitHub";
+  --theme-name-en: "GitHub";
+  --theme-author: "quiet.md";
+  --theme-description: "GitHub Primer 风格的 Markdown 页面：清晰层级标题、蓝色链接、柔和代码块与 GitHub 语法高亮。";
+  /* Block rendering style: craft or feishu */
+  --theme-base: craft;
+
+  /* Base GitHub Primer colors referenced below with var() */
+  --gh-text: #1f2328;
+  --gh-muted: #59636e;
+  --gh-faint: rgba(31, 35, 40, 0.35);
+  --gh-blue: #0969da;
+  --gh-border: #d1d9e0;
+  --gh-surface: #f6f8fa;
+
+  /* Text colors */
+  --color-gray: #59636e;
+  --color-red: #cf222e;
+  --color-orange: #bc4c00;
+  --color-yellow: #9a6700;
+  --color-green: #1a7f37;
+  --color-blue: #0969da;
+  --color-purple: #8250df;
+
+  /* Text highlights */
+  --highlight-light-gray: #f6f8fa;
+  --highlight-light-red: #ffebe9;
+  --highlight-light-orange: #fff1e5;
+  --highlight-light-yellow: #fff8c5;
+  --highlight-light-green: #dafbe1;
+  --highlight-light-blue: #ddf4ff;
+  --highlight-light-purple: #fbefff;
+  --highlight-medium-gray: #eaeef2;
+  --highlight-gray: #eaeef2;
+  --highlight-red: #ffd7d5;
+  --highlight-orange: #ffd8b5;
+  --highlight-yellow: #fae17d;
+  --highlight-green: #aceebb;
+  --highlight-blue: #b6e3ff;
+  --highlight-purple: #ecd8ff;
+
+  /* Block backgrounds */
+  --background-light-gray: #f6f8fa;
+  --background-light-red: #ffebe9;
+  --background-light-orange: #fff1e5;
+  --background-light-yellow: #fff8c5;
+  --background-light-green: #dafbe1;
+  --background-light-blue: #ddf4ff;
+  --background-light-purple: #fbefff;
+  --background-medium-gray: #eaeef2;
+  --background-gray: #eaeef2;
+  --background-medium-red: #ffd7d5;
+  --background-medium-orange: #ffd8b5;
+  --background-medium-yellow: #fae17d;
+  --background-medium-green: #aceebb;
+  --background-medium-blue: #b6e3ff;
+  --background-medium-purple: #ecd8ff;
+
+  /* Callout fills */
+  --callout-light-gray: #f6f8fa;
+  --callout-light-red: #ffebe9;
+  --callout-light-orange: #fff1e5;
+  --callout-light-yellow: #fff8c5;
+  --callout-light-green: #dafbe1;
+  --callout-light-blue: #ddf4ff;
+  --callout-light-purple: #fbefff;
+  --callout-medium-gray: #eaeef2;
+  --callout-gray: #eaeef2;
+  --callout-medium-red: #ffd7d5;
+  --callout-medium-orange: #ffd8b5;
+  --callout-medium-yellow: #fae17d;
+  --callout-medium-green: #aceebb;
+  --callout-medium-blue: #b6e3ff;
+  --callout-medium-purple: #ecd8ff;
+
+  /* Callout borders */
+  --border-gray: #d1d9e0;
+  --border-red: #cf222e;
+  --border-orange: #bc4c00;
+  --border-yellow: #9a6700;
+  --border-green: #1a7f37;
+  --border-blue: #0969da;
+  --border-purple: #8250df;
+
+  /* Other document UI details (selection, hover, table tools, etc.) */
+  --token-text-caption: var(--gh-muted);
+  --token-text-placeholder: var(--gh-faint);
+  --token-block-placeholder: var(--gh-faint);
+  --token-text-disabled: #1f23284d;
+  --token-text-code: var(--gh-text);
+  --token-primary-500: var(--gh-blue);
+  --token-primary-fill-1: #ddf4ff;
+  --token-bg-overlay: var(--gh-surface);
+  --token-line-divider: var(--gh-border);
+  --token-line-border: var(--gh-border);
+  --token-fill-hover: rgba(129, 139, 152, 0.1);
+  --token-fill-hover-strong: rgba(129, 139, 152, 0.16);
+  --token-fill-pressed: rgba(129, 139, 152, 0.22);
+  --token-fill-turninto-active: #ddf4ff;
+  --token-block-hover: rgba(129, 139, 152, 0.06);
+  --token-block-selected: rgba(9, 105, 218, 0.14);
+  --token-handle-active: rgba(129, 139, 152, 0.14);
+  --token-size-cell: var(--gh-surface);
+  --token-size-cell-border: var(--gh-border);
+  --token-size-cell-active: #80ccff;
+  --token-size-cell-disabled: #ddf4ff;
+  --token-swatch-border: var(--gh-border);
+  --token-block-bg-area: rgba(129, 139, 152, 0.08);
+  --token-shadow: rgba(31, 35, 40, 0.12);
+  --token-code-hover-ring: rgba(9, 105, 218, 0.35);
+  --token-pinned: var(--gh-blue);
+  --token-table-bar-hover: #eaeef2;
+  --token-table-bar-selected: #b6e3ff;
+  --token-danger-bar: #ff8182;
+  --token-danger-cell: #ffebe9;
+  --token-danger: #cf222e;
+  --token-sidebar-text: #1f2328d9;
+  --token-sidebar-hover: rgba(129, 139, 152, 0.1);
+  --token-sidebar-selected: rgba(129, 139, 152, 0.16);
+  --token-sidebar-section: var(--gh-muted);
+  --token-button-border: var(--gh-border);
+  --token-code-gutter-line: #eaeef2;
+  --token-caption: var(--gh-muted);
+  --token-menu-highlight: var(--gh-blue);
+  --token-popover-bg: #ffffff;
+}
+
+.page {
+  background-color: #ffffff;
+  color: var(--gh-text);
+  font-family: system-ui;
+  font-size: 16px;
+  line-height: 24px;
+  max-width: 896px;
+  caret-color: var(--gh-text);
+}
+
+::selection {
+  background-color: rgba(9, 105, 218, 0.24);
+}
+
+p {
+  margin-bottom: 12px;
+}
+
+.title {
+  font-family: system-ui;
+  font-size: 32px;
+  line-height: 40px;
+  font-weight: 600;
+  color: var(--gh-text);
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--gh-border);
+}
+
+h1 {
+  font-family: system-ui;
+  font-size: 32px;
+  line-height: 40px;
+  font-weight: 600;
+  color: inherit;
+  margin-top: 24px;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--gh-border);
+}
+
+h2 {
+  font-family: system-ui;
+  font-size: 24px;
+  line-height: 30px;
+  font-weight: 600;
+  color: inherit;
+  margin-top: 24px;
+  margin-bottom: 14px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--gh-border);
+}
+
+h3 {
+  font-family: system-ui;
+  font-size: 20px;
+  line-height: 25px;
+  font-weight: 600;
+  color: inherit;
+  margin-top: 20px;
+  margin-bottom: 8px;
+}
+
+h4 {
+  font-family: system-ui;
+  font-size: 16px;
+  line-height: 20px;
+  font-weight: 600;
+  color: inherit;
+  margin-top: 16px;
+  margin-bottom: 8px;
+}
+
+h5 {
+  font-family: system-ui;
+  font-size: 14px;
+  line-height: 18px;
+  font-weight: 600;
+  color: inherit;
+  margin-top: 16px;
+  margin-bottom: 8px;
+}
+
+h6 {
+  font-family: system-ui;
+  font-size: 13.6px;
+  line-height: 17px;
+  font-weight: 600;
+  color: var(--gh-muted);
+  margin-top: 16px;
+  margin-bottom: 8px;
+}
+
+h7 {
+  font-family: system-ui;
+  font-size: 14px;
+  line-height: 18px;
+  font-weight: 600;
+  color: inherit;
+  margin-top: 12px;
+  margin-bottom: 8px;
+}
+
+h8 {
+  font-family: system-ui;
+  font-size: 14px;
+  line-height: 18px;
+  font-weight: 600;
+  color: inherit;
+  margin-top: 12px;
+  margin-bottom: 8px;
+}
+
+h9 {
+  font-family: system-ui;
+  font-size: 14px;
+  line-height: 18px;
+  font-weight: 600;
+  color: inherit;
+  margin-top: 12px;
+  margin-bottom: 8px;
+}
+
+strong {
+  font-weight: 600;
+  color: inherit;
+}
+
+em {
+  color: inherit;
+}
+
+a {
+  color: var(--gh-blue);
+  text-decoration: underline;
+  text-decoration-color: var(--gh-blue);
+}
+
+a:hover {
+  color: var(--gh-blue);
+}
+
+code {
+  color: inherit;
+  background-color: rgba(129, 139, 152, 0.12);
+  border-color: transparent;
+  border-radius: 6px;
+  padding-left: 5px;
+}
+
+pre {
+  font-family: ui-monospace;
+  font-size: 13.6px;
+  line-height: 20px;
+  color: var(--gh-text);
+  background-color: var(--gh-surface);
+  border-color: transparent;
+  border-radius: 6px;
+}
+
+.line-numbers {
+  display: none;
+  color: var(--gh-muted);
+  background-color: var(--gh-surface);
+}
+
+blockquote {
+  border-left-width: 4px;
+  border-left-color: var(--gh-border);
+  padding-left: 16px;
+  color: var(--gh-muted);
+  font-style: normal;
+}
+
+ul {
+  padding-left: 28px;
+}
+
+ul li::marker {
+  color: inherit;
+}
+
+ol li::marker {
+  color: inherit;
+}
+
+.task {
+  width: 16px;
+  border-radius: 3px;
+  border-color: var(--gh-border);
+}
+
+.task:checked {
+  background-color: var(--gh-blue);
+  color: #ffffff;
+}
+
+.task-done {
+  color: var(--gh-muted);
+  text-decoration: line-through;
+}
+
+hr {
+  border-top-style: solid;
+  border-top-width: 4px;
+  border-top-color: var(--gh-border);
+}
+
+table {
+  font-size: 14px;
+  line-height: 21px;
+  border-color: var(--gh-border);
+  border-radius: 0px;
+}
+
+th {
+  background-color: #ffffff;
+}
+
+tr:nth-child(2n) {
+  background-color: var(--gh-surface);
+}
+
+.callout {
+  border-radius: 6px;
+  border-width: 1px;
+  padding-top: 12px;
+  padding-left: 14px;
+}
+
+/* Syntax highlighting: GitHub Primer Light */
+.token.comment {
+  color: #59636e;
+}
+
+.token.keyword {
+  color: #cf222e;
+}
+
+.token.tag {
+  color: #116329;
+}
+
+.token.string {
+  color: #0a3069;
+}
+
+.token.number {
+  color: #0550ae;
+}
+
+.token.boolean {
+  color: #0550ae;
+}
+
+.token.class-name {
+  color: #953800;
+}
+
+.token.attr-name {
+  color: #0550ae;
+}
+
+.token.function {
+  color: #8250df;
+}

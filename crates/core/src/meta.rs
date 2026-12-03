@@ -241,16 +241,23 @@ pub(super) fn change_times_held(root: &Path, merged: &mut Merged) {
 /// nothing can set back; elsewhere a hash of the
 /// contents (a placeholder's are not read: they would download).
 pub(super) fn written(p: &Path, m: Option<&crate::vfs::Metadata>, dataless: bool) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = rustc_hash::FxHasher::default();
-    #[cfg(unix)]
-    { let _ = (p, dataless); use std::os::unix::fs::MetadataExt; if let Some(m) = m { (m.ino(), m.ctime(), m.ctime_nsec()).hash(&mut h); } }
-    #[cfg(all(not(unix), not(target_family = "wasm")))]
-    { let _ = m; if !dataless && let Ok(b) = crate::vfs::read(p) { b.hash(&mut h); } }
-    // The web build's files change only through this process.
+    use std::hash::Hasher;
     #[cfg(target_family = "wasm")]
-    { let _ = (p, m, dataless); 0u8.hash(&mut h); }
-    h.finish()
+    {
+        // The web build's files change only through this process.
+        let _ = (p, m, dataless);
+        rustc_hash::FxHasher::default().finish()
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        use std::hash::Hash;
+        let mut h = rustc_hash::FxHasher::default();
+        #[cfg(unix)]
+        { let _ = (p, dataless); use std::os::unix::fs::MetadataExt; if let Some(m) = m { (m.ino(), m.ctime(), m.ctime_nsec()).hash(&mut h); } }
+        #[cfg(not(unix))]
+        { let _ = m; if !dataless && let Ok(b) = crate::vfs::read(p) { b.hash(&mut h); } }
+        h.finish()
+    }
 }
 
 /// `merged` read again unless no device file was added, removed or changed

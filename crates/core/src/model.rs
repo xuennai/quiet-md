@@ -72,6 +72,8 @@ pub enum InlineKind {
     /// `<footnote-ref id="1"/>`: a Markdown footnote reference `[^1]`, drawn
     /// as a superscript that jumps to its `[^1]: …` line.
     Footnote(String),
+    /// `<sup>` / `<sub>`: superscript or subscript inline text.
+    Script { sup: bool, text: String },
     /// Kept verbatim and shown as its text (`<cite type="user">`, ...).
     Other { tag: String },
 }
@@ -130,6 +132,12 @@ impl Inline {
     pub fn footnote(&self) -> Option<&str> {
         match &self.kind {
             InlineKind::Footnote(id) => Some(id),
+            _ => None,
+        }
+    }
+    pub fn script(&self) -> Option<(bool, &str)> {
+        match &self.kind {
+            InlineKind::Script { sup, text } => Some((*sup, text)),
             _ => None,
         }
     }
@@ -783,6 +791,8 @@ pub enum BlockKind {
         width: Option<f32>,
         height: Option<f32>,
         caption: Option<String>,
+        /// The link around an image in a Markdown or HTML document.
+        link: Option<String>,
         /// Visible part as [left, top, right, bottom] fractions of the full
         /// image (the `image.crop` attribute); None: uncropped.
         crop: Option<[f32; 4]>,
@@ -930,6 +940,11 @@ pub struct Block {
     /// Collapsed (`folded="true"`): hides children, and for a heading its
     /// section too.
     pub folded: bool,
+    /// Non-zero when consecutive images came from the same HTML paragraph/strip
+    /// (e.g. badge bars or button rows) and should lay out horizontally.
+    pub inline_row: Option<u64>,
+    /// Optional dark-mode image source from `<picture><source media="(prefers-color-scheme: dark)" srcset="…">`.
+    pub dark_src: Option<String>,
 }
 
 impl Block {
@@ -942,6 +957,8 @@ impl Block {
             bg: None,
             children: vec![],
             folded: false,
+            inline_row: None,
+            dark_src: None,
         }
     }
 
@@ -1100,7 +1117,10 @@ impl Document {
     /// Every link (`[text](url)`), in order, tables' cells included.
     pub fn links(&self) -> Vec<String> {
         let mut out = vec![];
-        self.for_each_block(|b| out.extend(b.text.runs.iter().filter_map(|r| r.marks.link.clone())));
+        self.for_each_block(|b| {
+            if let BlockKind::Image { link: Some(link), .. } = &b.kind { out.push(link.clone()); }
+            out.extend(b.text.runs.iter().filter_map(|r| r.marks.link.clone()));
+        });
         out
     }
 
@@ -1108,6 +1128,10 @@ impl Document {
     pub fn map_links(&mut self, f: &mut dyn FnMut(&str) -> Option<String>) -> bool {
         fn walk(blocks: &mut [Block], f: &mut dyn FnMut(&str) -> Option<String>, changed: &mut bool) {
             for b in blocks {
+                if let BlockKind::Image { link, .. } = &mut b.kind && let Some(next) = link.as_deref().and_then(&mut *f) {
+                    *link = Some(next);
+                    *changed = true;
+                }
                 if b.text.runs.iter().any(|r| r.marks.link.is_some()) {
                     let mut out = RichText::default();
                     for (r, m) in b.text.spans() {

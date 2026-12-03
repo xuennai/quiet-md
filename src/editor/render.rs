@@ -55,6 +55,9 @@ pub(super) enum Item {
     /// above it. The children of text, heading and list blocks get rows of
     /// their own, so a long nested list doesn't make one huge row.
     Block { path: Vec<usize>, gap: f32 },
+    /// Consecutive sibling images from the same HTML paragraph/strip,
+    /// laid out horizontally in a single wrapping row.
+    ImageRow { parent: Vec<usize>, range: std::ops::Range<usize>, gap: f32 },
     /// The click area below the last block.
     Below,
 }
@@ -87,11 +90,42 @@ impl Editor {
     }
 }
 
+/// End index (exclusive in `visible`) when `visible[k]` opens a horizontal
+/// strip of 2+ consecutive sibling images sharing the same `inline_row`.
+fn image_row_end(list: &[Block], visible: &[(usize, f32)], k: usize) -> Option<usize> {
+    let ix = visible[k].0;
+    let group = list[ix].inline_row?;
+    if !matches!(list[ix].kind, BlockKind::Image { .. }) {
+        return None;
+    }
+    let mut end = k + 1;
+    while end < visible.len()
+        && visible[end].0 == visible[end - 1].0 + 1
+        && list[visible[end].0].inline_row == Some(group)
+        && matches!(list[visible[end].0].kind, BlockKind::Image { .. })
+    {
+        end += 1;
+    }
+    (end - k >= 2).then_some(end)
+}
+
 /// Text, heading and list blocks whose children are drawn as separate rows.
 pub(super) fn flattens(b: &Block) -> bool {
     !b.children.is_empty()
         && !b.folded
         && b.kind.nests()
+}
+
+/// The block's rows: its own and, when its children are rows of their own, theirs.
+pub(super) fn block_span(bb: &std::collections::HashMap<BlockId, Bounds<Pixels>>, b: &Block) -> Option<Bounds<Pixels>> {
+    let own = bb.get(&b.id).copied();
+    if !flattens(b) {
+        return own;
+    }
+    visible_with_gaps(&b.children, TOP)
+        .into_iter()
+        .filter_map(|(i, _)| block_span(bb, &b.children[i]))
+        .fold(own, |a, s| Some(a.map_or(s, |a| a.union(&s))))
 }
 
 /// Changes whenever a block's subtree may lay out differently (its own row
@@ -108,6 +142,8 @@ fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, String>, h: &mu
     b.text.text.len().hash(h);
     b.text.runs.len().hash(h);
     b.folded.hash(h);
+    b.inline_row.hash(h);
+    b.dark_src.hash(h);
     match &b.kind {
         BlockKind::Heading { level, .. } => (level, orders.get(&b.id)).hash(h),
         BlockKind::Code { wrap, show_code, .. } => (wrap, show_code).hash(h),
@@ -278,6 +314,7 @@ impl R<'_> {
             button_edit: if self.ghost { None } else { self.ed.button_preview(id) },
             scroll: None,
             fit_content: false,
+            base_offset: 0,
         }
     }
 
@@ -347,10 +384,22 @@ impl R<'_> {
         // While blocks move: the container these are in, to make room in.
         let flow = list.first().filter(|_| !self.ghost && self.ed.drag_fx_live()).and_then(|b| self.ed.core.parent_of(b.id)).map(|p| Flow::In(p.id));
         let mut slot = flow.and_then(|f| self.ed.drag_slot_at(f));
-        for (i, gap) in visible_with_gaps(list, env) {
+        let visible = visible_with_gaps(list, env);
+        let mut k = 0;
+        while k < visible.len() {
+            let (i, gap) = visible[k];
             if slot.is_some_and(|at| at <= i) {
                 slot = None;
                 col = col.child(self.ed.slot_el());
+            }
+            if let Some(end) = image_row_end(list, &visible, k) {
+                let range = i..visible[end - 1].0 + 1;
+                let el = div()
+                    .mt(px(gap))
+                    .child(self.image_row(&list[range], Env { root: false, ..env }, cx));
+                col = col.child(Shift::wrap(el, flow.and_then(|f| self.ed.drawn_shift(f, i, list[i].id))));
+                k = end;
+                continue;
             }
             // Nested rows are drawn here rather than by `render_item`, so the
             // 版本历史 tint has to be applied on this wrapper.
@@ -359,11 +408,83 @@ impl R<'_> {
                 .when_some(self.ed.mark_fill(list[i].id), |d, fill| d.rounded(px(3.)).bg(fill))
                 .child(self.block(&list[i], list, i, Env { root: false, ..env }, cx));
             col = col.child(Shift::wrap(el, flow.and_then(|f| self.ed.drawn_shift(f, i, list[i].id))));
+            k += 1;
         }
         if slot.is_some() {
             col = col.child(self.ed.slot_el());
         }
         col
+    }
+
+    fn image_row(&self, slice: &[Block], env: Env, cx: &mut Context<Editor>) -> Div {
+        let align = slice.first().map_or(Align::Center, |b| b.align);
+        let mut row = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(8.))
+            .gap_y(px(8.))
+            .map(|d| match align {
+                Align::Left => d.justify_start(),
+                Align::Center => d.justify_center(),
+                Align::Right => d.justify_end(),
+            });
+        for b in slice {
+            if !env.cell && !env.in_callout && !self.ghost {
+                self.targets.borrow_mut().push(b.id);
+            }
+            let selected = self.selected.contains(&b.id);
+            let item = div()
+                .relative()
+                .flex_none()
+                .child(self.image_inline(b, env, cx))
+                .child(record_bounds(b.id, self.bounds.clone()))
+                .when(!self.ghost && self.ed.is_dragged(b.id), |d| d.opacity(0.))
+                .when(selected, |d| {
+                    let (tint, r) = self.ed.block_tint();
+                    d.child(div().absolute().inset_0().rounded(px(r)).bg(tint))
+                });
+            row = row.child(item);
+        }
+        row
+    }
+
+    /// GitHub / Obsidian alert (`> [!NOTE]` …): left accent bar and header row,
+    /// without the full rounded card used for native 高亮块.
+    fn md_alert(&self, b: &Block, md: &str, border: Option<&ColorName>, text_color: Option<&ColorName>, env: Env, cx: &mut Context<Editor>) -> AnyElement {
+        let (icon_name, hex, label) = md_alert_meta(md);
+        let accent = hex
+            .map(|h| crate::theme::lift(crate::theme::adapt(crate::theme::c(h)), 4.5))
+            .or_else(|| border.and_then(|c| theme::callout_border(&c.0)))
+            .unwrap_or_else(Theme::quote_bar);
+        let tc = text_color.and_then(|c| theme::text_color(&c.0)).or(env.color);
+        let id = b.id;
+        let menu_on = matches!(&self.ed.menu, Some(Menu::Block { block, .. }) | Some(Menu::Add { block, .. }) if *block == id);
+        let indent = 16.;
+        let bar = 3.5;
+        div()
+            .relative()
+            .pl(px(indent))
+            .py(px(4.))
+            .when(menu_on, |d| d.child(outer_ring(Theme::code_hover_ring())))
+            .child(div().absolute().left_0().top_0().bottom_0().w(px(bar)).rounded(px(1.)).bg(accent))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .mb(px(6.))
+                    .font_family(theme::body_font())
+                    .text_size(px(theme::body_size()))
+                    .line_height(px(theme::body_size() * 1.4))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(accent)
+                    .child(icon(icon_name, 16., accent))
+                    .child(label),
+            )
+            .child(self.blocks(&b.children, Env { color: tc, in_callout: true, width: env.width - indent, ..env }, cx))
+            .into_any_element()
     }
 
     pub(super) fn block(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, cx: &mut Context<Editor>) -> AnyElement {
@@ -386,6 +507,9 @@ impl R<'_> {
                     .child(div().absolute().left_0().top_0().bottom_0().w(px(bar)).rounded(px((bar / 4.).min(1.))).bg(Theme::quote_bar()))
                     .child(self.blocks(&b.children, Env { quote: true, width: env.width - indent, ..env }, cx))
                     .into_any_element()
+            }
+            BlockKind::Callout { md: Some(md), border, text_color, .. } => {
+                self.md_alert(b, md, border.as_ref(), text_color.as_ref(), env, cx)
             }
             BlockKind::Callout { emoji, bg, border, text_color, .. } => {
                 let bgc = bg.as_ref().and_then(|c| theme::callout_bg(&c.0)).unwrap_or(theme::c(craft::O50));
@@ -599,8 +723,73 @@ impl R<'_> {
         )
     }
 
+    fn footnote_def_block(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> Option<AnyElement> {
+        if b.kind != BlockKind::Text || self.ghost { return None; }
+        let num = *self.ed.footnote_orders.get(&b.id)?;
+        let (fn_id, body_start) = footnote_def_prefix(&b.text.text)?;
+        let editing = !self.ed.read_only
+            && self.focused
+            && self.ed.core.sel.head.block == b.id
+            && !self.ed.core.in_block_mode();
+        if editing { return None; }
+        let spec = self.spec_for(b, env);
+        let (lh, size) = (spec.line_height, spec.size);
+        let body = b.text.slice(body_start..b.text.len());
+        let mut el = self.text_el(b.id, &body, spec, b.align, None);
+        el.base_offset = body_start;
+        let back_ref = self.ed.core.footnote_ref_block(fn_id).is_some().then(|| {
+            let target = fn_id.to_string();
+            div()
+                .id(("footnote-back", b.id.0))
+                .flex_none()
+                .h(px(lh))
+                .ml(px(6.))
+                .px(px(3.))
+                .rounded(px(3.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(Theme::fill_hover()))
+                .tip_above(crate::settings::tr("返回引用处", "Back to reference"), None)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |e, _, _, cx| {
+                        cx.stop_propagation();
+                        e.jump_to_footnote_ref(&target, cx);
+                    }),
+                )
+                .child(icon("undo", 13., Theme::link()))
+        });
+        Some(
+            div()
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .child(
+                            div()
+                                .flex_none()
+                                .min_w(px(20.))
+                                .h(px(lh))
+                                .mr(px(4.))
+                                .flex()
+                                .items_center()
+                                .whitespace_nowrap()
+                                .text_size(px(size))
+                                .text_color(Theme::text_caption())
+                                .child(format!("{num}.")),
+                        )
+                        .child(div().flex_1().min_w_0().child(el))
+                        .children(back_ref),
+                )
+                .child(self.children_of(b, env, cx))
+                .into_any_element(),
+        )
+    }
+
     fn text_block(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> AnyElement {
         if crate::settings::feishu() { return self.text_block_feishu(b, env, cx); }
+        if let Some(el) = self.footnote_def_block(b, env, cx) { return el; }
 
         let spec = self.spec_for(b, env);
         let placeholder = match b.kind {
@@ -620,7 +809,7 @@ impl R<'_> {
             el.placeholder_color = Some(Theme::text_placeholder());
             el.placeholder_dx = 2.;
         }
-        let BlockKind::Heading { .. } = b.kind else {
+        let BlockKind::Heading { level, .. } = b.kind else {
             return div().child(el).child(self.children_of(b, env, cx)).into_any_element();
         };
         // `.heading-order`: a flex row of number + text, on one baseline.
@@ -647,7 +836,14 @@ impl R<'_> {
                 .into_any_element(),
             None => el.into_any_element(),
         };
-        div().child(line).child(self.children_of(b, env, cx)).into_any_element()
+        div().child(Self::heading_line(level, line)).child(self.children_of(b, env, cx)).into_any_element()
+    }
+
+    fn heading_line(level: u8, line: AnyElement) -> AnyElement {
+        match theme::style().heading_rule(level) {
+            Some((w, pb, color)) => div().pb(px(pb)).border_b(px(w)).border_color(color).child(line).into_any_element(),
+            None => line,
+        }
     }
 
     fn children_of(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> Div {
@@ -771,7 +967,93 @@ impl R<'_> {
             .into_any_element()
     }
 
+    fn code_text(&self, b: &Block, lang: &str, spec: TextSpec) -> (RichTextElement, Vec<usize>) {
+        // Line numbers follow the wrapped rows of the last layout.
+        let rows_per_line: Vec<usize> = {
+            let hard = b.text.text.split('\n').count();
+            let mut v = vec![1; hard];
+            if spec.wrap && let Some(rows) = self.ed.code_rows.get(&b.id) {
+                for (n, r) in v.iter_mut().zip(rows) {
+                    *n = (*r).max(1);
+                }
+            }
+            v
+        };
+        let mut el = self.text_el(b.id, &b.text, spec, Align::Left, None);
+        if lang != "Plain Text" {
+            let lang = lang.to_string();
+            el.highlight = Some(Box::new(move |t| crate::highlight::spans(&lang, t)));
+        }
+        (el, rows_per_line)
+    }
+
+    fn source_code_block(&self, b: &Block, lang: &str, wrap: bool) -> AnyElement {
+        let st = theme::style();
+        let zoom = self.ed.source_zoom;
+        let code_size = (theme::doc_len(st.num("pre.size")) * zoom).clamp(7., 64.);
+        let code_line = (theme::doc_len(st.num("pre.line")) * zoom).clamp(11., 96.);
+        let gutter_font = (12. * zoom).clamp(8., 28.);
+        let (fg, gutter_fg): (Hsla, Hsla) = if crate::theme::dark() {
+            (gpui::rgb(0xd4d4d4).into(), gpui::rgb(0x858585).into())
+        } else {
+            (gpui::rgb(0x1f1f1f).into(), gpui::rgb(0x6e7681).into())
+        };
+        let spec = TextSpec {
+            size: code_size,
+            line_height: code_line,
+            weight: FontWeight::NORMAL,
+            color: fg,
+            mono: true,
+            strike_all: false,
+            wrap,
+            letter_spacing: 0.,
+            dim_marks: false,
+            link_underline: false,
+            doc_font: true,
+            font: None,
+            italic: false,
+            font_runs: None,
+            metrics: None,
+            breaks: None,
+            shift: Point::default(),
+            caption_math: false,
+        };
+        let (el, rows_per_line) = self.code_text(b, lang, spec);
+        let digits = rows_per_line.len().max(1).to_string().len();
+        let gutter_w = (digits as f32 * (gutter_font * 0.66) + 18.).max(40.);
+        div()
+            .relative()
+            .flex()
+            .pt(px(4.))
+            .pb(px(48.))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(gutter_w))
+                    .pr(px(12.))
+                    .mr(px(14.))
+                    .border_r_1()
+                    .border_color(Theme::line_divider())
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(gutter_font))
+                    .line_height(px(code_line))
+                    .text_color(gutter_fg)
+                    .children(
+                        rows_per_line
+                            .iter()
+                            .enumerate()
+                            .map(|(i, n)| div().h(px(code_line * *n as f32)).child(format!("{}", i + 1))),
+                    ),
+            )
+            .child(self.code_column(b.id, wrap, el, 12.))
+            .into_any_element()
+    }
+
     fn code_block(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<Editor>) -> AnyElement {
+        if self.ed.source_mode { return self.source_code_block(b, lang, wrap); }
         if crate::settings::feishu() { return self.code_block_feishu(b, lang, wrap, cx); }
 
         let id = b.id;
@@ -800,23 +1082,8 @@ impl R<'_> {
             shift: Point::default(),
             caption_math: false,
         };
-        // Line numbers follow the wrapped rows of the last layout.
-        let rows_per_line: Vec<usize> = {
-            let hard = b.text.text.split('\n').count();
-            let mut v = vec![1; hard];
-            if wrap && let Some(rows) = self.ed.code_rows.get(&id) {
-                for (n, r) in v.iter_mut().zip(rows) {
-                    *n = (*r).max(1);
-                }
-            }
-            v
-        };
         let text = b.text.text.clone();
-        let mut el = self.text_el(id, &b.text, spec, Align::Left, None);
-        if lang != "Plain Text" {
-            let lang = lang.to_string();
-            el.highlight = Some(Box::new(move |t| crate::highlight::spans(&lang, t)));
-        }
+        let (el, rows_per_line) = self.code_text(b, lang, spec);
         // Header: fold triangle, caption at x 29, then the toolbar (22 tall,
         // right-aligned), revealed on hover / while editing.
         let editing = self.focused && self.ed.core.sel.head.block == id;
@@ -1179,7 +1446,7 @@ impl Editor {
         let mut items = vec![Item::Header];
         let mut h = FxHasher::default();
         // Every row re-measures when the text column changes width.
-        let seed = (self.layout.ml.to_bits(), self.layout.mr.to_bits(), self.column_max().map(f32::to_bits), self.img.generation, crate::themes::generation(), &self.sub_pages, self.links.generation, crate::mermaid::generation());
+        let seed = (self.layout.ml.to_bits(), self.layout.mr.to_bits(), self.column_max().map(f32::to_bits), self.img.generation, crate::themes::generation(), &self.sub_pages, self.links.generation, crate::mermaid::generation(), self.source_zoom.to_bits());
         seed.hash(&mut h);
         let seed = h.finish();
         self.core.doc.title.text.len().hash(&mut h);
@@ -1204,25 +1471,75 @@ impl Editor {
         self.heading_orders = core::heading_orders(&self.core.doc.blocks);
         let orders = &self.heading_orders;
         #[allow(clippy::too_many_arguments)]
-        fn rows(list: &[Block], orders: &rustc_hash::FxHashMap<BlockId, String>, path: &mut Vec<usize>, lead: f32, seed: u64, items: &mut Vec<Item>, keys: &mut Vec<u64>) {
-            for (n, (ix, gap)) in visible_with_gaps(list, TOP).into_iter().enumerate() {
+        fn push_row(list: &[Block], ix: usize, gap: f32, orders: &rustc_hash::FxHashMap<BlockId, String>, path: &mut Vec<usize>, seed: u64, items: &mut Vec<Item>, keys: &mut Vec<u64>) {
+            path.push(ix);
+            let mut h = FxHasher::default();
+            seed.hash(&mut h);
+            gap.to_bits().hash(&mut h);
+            path.len().hash(&mut h);
+            hash_block(&list[ix], orders, &mut h);
+            items.push(Item::Block { path: path.clone(), gap });
+            keys.push(h.finish());
+            if flattens(&list[ix]) {
+                rows(&list[ix].children, orders, path, 8., seed, items, keys, None);
+            }
+            path.pop();
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn rows(
+            list: &[Block],
+            orders: &rustc_hash::FxHashMap<BlockId, String>,
+            path: &mut Vec<usize>,
+            lead: f32,
+            seed: u64,
+            items: &mut Vec<Item>,
+            keys: &mut Vec<u64>,
+            mut deferred_footnotes: Option<&mut Vec<usize>>,
+        ) {
+            let visible = visible_with_gaps(list, TOP);
+            let mut k = 0;
+            while k < visible.len() {
+                let (ix, gap) = visible[k];
                 // A nested column starts 8px below its parent (`children_of`).
-                let gap = gap + if n == 0 { lead } else { 0. };
-                path.push(ix);
-                let mut h = FxHasher::default();
-                seed.hash(&mut h);
-                gap.to_bits().hash(&mut h);
-                path.len().hash(&mut h);
-                hash_block(&list[ix], orders, &mut h);
-                items.push(Item::Block { path: path.clone(), gap });
-                keys.push(h.finish());
-                if flattens(&list[ix]) {
-                    rows(&list[ix].children, orders, path, 8., seed, items, keys);
+                let gap = gap + if k == 0 { lead } else { 0. };
+                if path.is_empty()
+                    && list[ix].kind == BlockKind::Text
+                    && fdl_core::paste::footnote_def(&list[ix].text.text).is_some()
+                    && let Some(defs) = deferred_footnotes.as_deref_mut()
+                {
+                    defs.push(ix);
+                    k += 1;
+                    continue;
                 }
-                path.pop();
+                if let Some(end) = image_row_end(list, &visible, k) {
+                    let range = ix..visible[end - 1].0 + 1;
+                    let mut h = FxHasher::default();
+                    seed.hash(&mut h);
+                    gap.to_bits().hash(&mut h);
+                    path.len().hash(&mut h);
+                    for b in &list[range.clone()] {
+                        hash_block(b, orders, &mut h);
+                    }
+                    items.push(Item::ImageRow { parent: path.clone(), range, gap });
+                    keys.push(h.finish());
+                    k = end;
+                    continue;
+                }
+                push_row(list, ix, gap, orders, path, seed, items, keys);
+                k += 1;
             }
         }
-        rows(&self.core.doc.blocks, orders, &mut vec![], 0., seed, &mut items, &mut keys);
+        let mut footnote_defs = vec![];
+        let mut path = vec![];
+        rows(&self.core.doc.blocks, orders, &mut path, 0., seed, &mut items, &mut keys, Some(&mut footnote_defs));
+        self.footnote_orders.clear();
+        for (i, ix) in footnote_defs.into_iter().enumerate() {
+            self.footnote_orders.insert(self.core.doc.blocks[ix].id, i + 1);
+            let gap = if i == 0 { 20. } else { 6. };
+            let key_ix = keys.len();
+            push_row(&self.core.doc.blocks, ix, gap, orders, &mut path, seed, &mut items, &mut keys);
+            keys[key_ix] ^= (i as u64 + 1).wrapping_mul(0x517C_C1B7_2722_0A95);
+        }
         items.push(Item::Below);
         keys.push(links);
         for (id, nonce) in nonces {
@@ -1271,21 +1588,30 @@ impl Editor {
 
     fn render_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
-        if let Item::Block { path, .. } = &item {
-            let mut list = self.core.doc.blocks.as_slice();
-            let mut b = None;
-            for &i in path {
-                b = list.get(i);
-                list = b.map_or(&[][..], |b| b.children.as_slice());
+        match &item {
+            Item::Block { path, .. } => {
+                let mut list = self.core.doc.blocks.as_slice();
+                let mut b = None;
+                for &i in path {
+                    b = list.get(i);
+                    list = b.map_or(&[][..], |b| b.children.as_slice());
+                }
+                if let Some(&top) = path.first() {
+                    let r = self.rendered_top.get().map_or((top, top), |(a, z)| (a.min(top), z.max(top)));
+                    self.rendered_top.set(Some(r));
+                }
+                let found = b.map(super::caption::captions_in).unwrap_or_default();
+                if !found.is_empty() {
+                    self.ensure_captions(found, window, cx);
+                }
             }
-            if let Some(&top) = path.first() {
-                let r = self.rendered_top.get().map_or((top, top), |(a, z)| (a.min(top), z.max(top)));
+            Item::ImageRow { parent, range, .. } => {
+                let top = parent.first().copied().unwrap_or(range.start);
+                let last = parent.first().copied().unwrap_or(range.end.saturating_sub(1));
+                let r = self.rendered_top.get().map_or((top, last), |(a, z)| (a.min(top), z.max(last)));
                 self.rendered_top.set(Some(r));
             }
-            let found = b.map(super::caption::captions_in).unwrap_or_default();
-            if !found.is_empty() {
-                self.ensure_captions(found, window, cx);
-            }
+            _ => {}
         }
         let mut r = R {
             ed: self,
@@ -1301,6 +1627,7 @@ impl Editor {
         };
         let mut cover = None;
         let content = match item {
+            Item::Header if self.source_mode => div().h(px(12.)).into_any_element(),
             Item::Header => {
                 // The page title above the document body.
                 let mut spec = TextSpec::body();
@@ -1311,19 +1638,22 @@ impl Editor {
                 let tf = theme::title_font();
                 if tf != theme::body_font() { spec.font = Some(tf); }
                 cover = self.cover_el(window, cx);
+                let title_row = div()
+                    .flex()
+                    .items_start()
+                    .children(self.doc_icon_el(cx))
+                    .child(div().flex_1().min_w_0().child(r.text_el(TITLE, &self.core.doc.title, spec, Align::Left, Some(crate::settings::text("请输入标题").into()))));
+                let title_row = match theme::style().title_rule() {
+                    Some((w, pb, color)) => title_row.pb(px(pb)).border_b(px(w)).border_color(color),
+                    None => title_row,
+                };
                 div()
                     .relative()
                     .group("doc-header")
                     .pt(px(if crate::settings::feishu() { 48. } else { 52. }))
                     .pb(px(if crate::settings::feishu() { 22. } else { 24. }))
                     .children(self.header_entries(cx))
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .children(self.doc_icon_el(cx))
-                            .child(div().flex_1().min_w_0().child(r.text_el(TITLE, &self.core.doc.title, spec, Align::Left, Some(crate::settings::text("请输入标题").into())))),
-                    )
+                    .child(title_row)
                     .into_any_element()
             }
             Item::Block { path, gap } => {
@@ -1357,13 +1687,21 @@ impl Editor {
                 // 版本历史 显示改动: this block is new or was rewritten here.
                 if let Some(fill) = self.mark_fill(b.id) { bgs.push((depth, fill)) }
                 r.flat = flattens(b).then_some(b.id);
-                let ends = |d: usize| !matches!(self.items.get(ix + 1), Some(Item::Block { path: next, .. }) if next.starts_with(&path[..=d]));
+                let ends = |d: usize| match self.items.get(ix + 1) {
+                    Some(Item::Block { path: next, .. }) => !next.starts_with(&path[..=d]),
+                    Some(Item::ImageRow { parent, .. }) => !parent.starts_with(&path[..=d]),
+                    _ => true,
+                };
                 let last = sel_depth.is_some_and(ends);
                 let shift = self.drawn_shift(Flow::Rows, ix, glide.unwrap_or(b.id));
+                let footnote_sep = depth == 0 && self.footnote_orders.get(&b.id) == Some(&1);
                 let row = div()
                     .relative()
                     .pt(px(gap))
                     .pl(px(25. * depth as f32))
+                    .when(footnote_sep, |d| {
+                        d.child(div().w_full().h(px(1.)).mb(px(12.)).bg(theme::style().color("hr.color").unwrap_or_else(Theme::line_divider)))
+                    })
                     .when(dimmed, |d| d.opacity(0.))
                     .children(bgs.into_iter().map(|(d, fill)| {
                         div()
@@ -1392,6 +1730,23 @@ impl Editor {
                     window.request_animation_frame();
                 }
                 Shift::wrap(row, shift)
+            }
+            Item::ImageRow { parent, range, gap } => {
+                let mut list = self.core.doc.blocks.as_slice();
+                for &i in &parent {
+                    let Some(b) = list.get(i) else { return div().into_any_element() };
+                    list = &b.children;
+                }
+                let Some(slice) = list.get(range.clone()) else { return div().into_any_element() };
+                let depth = parent.len();
+                let width = self.layout.content - 25. * depth as f32;
+                let env = Env { depth, root: depth == 0, width, ..TOP };
+                div()
+                    .relative()
+                    .pt(px(gap))
+                    .pl(px(25. * depth as f32))
+                    .child(r.image_row(slice, env, cx))
+                    .into_any_element()
             }
             Item::Below => div()
                 .id("below")
@@ -1444,8 +1799,12 @@ impl Editor {
     /// ⌘-wheel (Ctrl off the Mac) or a pinch over the note, as `amount` steps of 放大 (up) or
     /// 缩小: whole steps go to the window's ZoomInText / ZoomOutText, as ⌘+ and ⌘− do; a part
     /// waits for the rest of the gesture, and turning back starts afresh (group report).
-    pub(super) fn zoom_gesture(&mut self, amount: f32, window: &mut Window, cx: &mut App) {
+    pub(super) fn zoom_gesture(&mut self, amount: f32, window: &mut Window, cx: &mut Context<Self>) {
         if amount == 0. { return }
+        if self.source_mode {
+            self.set_source_zoom(self.source_zoom * 1.08_f32.powf(amount), cx);
+            return;
+        }
         if amount.signum() != self.zoom_acc.signum() { self.zoom_acc = 0. }
         self.zoom_acc += amount;
         while self.zoom_acc.abs() >= 1. {
@@ -1676,7 +2035,7 @@ impl Editor {
         self.code_rows = code_rows(&self.cache.borrow());
         // Sets the margins `sync_items` keys on.
         self.update_catalogue(window);
-        let catalogue = self.render_catalogue(window, cx);
+        let catalogue = if self.source_mode { None } else { self.render_catalogue(window, cx) };
         // Reads last frame's bar segments.
         self.table_autoscroll(window);
         self.block_autoscroll(window);
@@ -2049,6 +2408,33 @@ impl Editor {
     }
 }
 
+/// Icon, GitHub Primer accent hex, and display title for a Markdown alert (`[!NOTE]` …).
+fn md_alert_meta(md: &str) -> (&'static str, Option<u32>, String) {
+    let raw = md.trim_end_matches(['+', '-']);
+    let lower = raw.to_ascii_lowercase();
+    let (icon_name, hex) = match lower.as_str() {
+        "note" | "info" | "todo" => ("info", Some(0x0969da)),
+        "tip" | "hint" | "success" | "check" | "done" => ("alert-tip", Some(0x1a7f37)),
+        "important" | "abstract" | "summary" | "tldr" | "example" => ("alert-important", Some(0x8250df)),
+        "warning" | "attention" => ("alert-warning", Some(0x9a6700)),
+        "question" | "help" | "faq" => ("circle-help", Some(0x9a6700)),
+        "caution" | "danger" | "error" | "failure" | "fail" | "missing" | "bug" => ("alert-caution", Some(0xcf222e)),
+        "quote" | "cite" => ("quote", None),
+        _ => ("info", Some(0x0969da)),
+    };
+    let mut label = String::with_capacity(raw.len());
+    for (i, ch) in raw.chars().enumerate() {
+        if i == 0 {
+            label.extend(ch.to_uppercase());
+        } else if ch == '-' {
+            label.push(' ');
+        } else {
+            label.extend(ch.to_lowercase());
+        }
+    }
+    (icon_name, hex, label)
+}
+
 /// A divider (`hr`) in the theme's line style and width, centred in `height`.
 fn divider(height: f32, color: Hsla) -> AnyElement {
     div()
@@ -2124,6 +2510,14 @@ fn spec_for_feishu(&self, b: &Block, env: Env) -> TextSpec {
     }
 }
 
+/// Split a Markdown footnote definition line `[^id]: body` into `(id, body_byte_start)`.
+fn footnote_def_prefix(s: &str) -> Option<(&str, usize)> {
+    let (id, n) = fdl_core::paste::footnote_ref(s)?;
+    let rest = s[n..].strip_prefix(':')?;
+    let body = rest.trim_start_matches([' ', '\t']);
+    Some((id, s.len() - body.len()))
+}
+
 /// A Markdown footnote's `[^id]: …` line: as footnotes are set, smaller (.875em) and in the caption colour.
 fn footnote_def_style(b: &Block, spec: &mut TextSpec, caption: Hsla) {
     if b.kind != BlockKind::Text || fdl_core::paste::footnote_def(&b.text.text).is_none() { return }
@@ -2150,6 +2544,9 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
                     .child(div().absolute().left_0().top_0().bottom_0().w(px(bar)).rounded(px((bar / 2.).min(1.))).bg(Theme::quote_bar()))
                     .child(self.blocks(&b.children, Env { color: st.color("quote.color").or(env.color), quote: true, width: env.width - indent, ..env }, cx))
                     .into_any_element()
+            }
+            BlockKind::Callout { md: Some(md), border, text_color, .. } => {
+                self.md_alert(b, md, border.as_ref(), text_color.as_ref(), env, cx)
             }
             BlockKind::Callout { emoji, bg, border, text_color, .. } => {
                 // No colour of its own: the base's light orange, or the theme's.
@@ -2298,6 +2695,7 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
 
 impl R<'_> {
 fn text_block_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> AnyElement {
+        if let Some(el) = self.footnote_def_block(b, env, cx) { return el; }
         let spec = self.spec_for(b, env);
         let placeholder = match b.kind {
             // Table cells never show the hint (only the caret does).
@@ -2316,7 +2714,7 @@ fn text_block_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> An
             el.placeholder_color = Some(Theme::text_placeholder());
             el.placeholder_dx = 2.;
         }
-        let BlockKind::Heading { .. } = b.kind else {
+        let BlockKind::Heading { level, .. } = b.kind else {
             return div().child(el).child(self.children_of(b, env, cx)).into_any_element();
         };
         // `.heading-order`: a flex row of number + text, on one baseline.
@@ -2343,7 +2741,7 @@ fn text_block_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> An
                 .into_any_element(),
             None => el.into_any_element(),
         };
-        div().child(line).child(self.children_of(b, env, cx)).into_any_element()
+        div().child(Self::heading_line(level, line)).child(self.children_of(b, env, cx)).into_any_element()
     }
 }
 
@@ -2478,23 +2876,8 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
             shift: Point::default(),
             caption_math: false,
         };
-        // Line numbers follow the wrapped rows of the last layout.
-        let rows_per_line: Vec<usize> = {
-            let hard = b.text.text.split('\n').count();
-            let mut v = vec![1; hard];
-            if wrap && let Some(rows) = self.ed.code_rows.get(&id) {
-                for (n, r) in v.iter_mut().zip(rows) {
-                    *n = (*r).max(1);
-                }
-            }
-            v
-        };
         let text = b.text.text.clone();
-        let mut el = self.text_el(id, &b.text, spec, Align::Left, None);
-        if lang != "Plain Text" {
-            let lang = lang.to_string();
-            el.highlight = Some(Box::new(move |t| crate::highlight::spans(&lang, t)));
-        }
+        let (el, rows_per_line) = self.code_text(b, lang, spec);
         // Header: fold triangle, caption at x 29, then the toolbar (22 tall,
         // right-aligned), revealed on hover / while editing.
         let editing = self.focused && self.ed.core.sel.head.block == id;

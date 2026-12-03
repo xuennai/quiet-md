@@ -1,46 +1,59 @@
-//! Wall-clock time and local civil dates, without a time-zone database:
-//! the offset comes from `date +%z` once per run.
+//! Wall-clock time and civil dates, with the system time zone's rules.
+
+use jiff::{Timestamp, civil::{Date, DateTime}, tz::{Offset, TimeZone}};
 
 /// Wall-clock unix seconds.
 pub fn now() -> u64 {
     web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Local (fixed +08:00 fallback when TZ unknown) civil time from a unix timestamp.
+const EPOCH: Date = Date::constant(1970, 1, 1);
+const DAY: i64 = 86_400;
+
+fn date_parts(date: Date) -> (i64, u32, u32) {
+    (i64::from(date.year()), date.month() as u32, date.day() as u32)
+}
+
+fn zone() -> TimeZone { TimeZone::system() }
+
+/// Local civil time at a unix timestamp.
 pub fn civil(secs: u64) -> (i64, u32, u32, u32, u32) {
-    let off = local_offset();
-    let t = secs as i64 + off;
-    let days = t.div_euclid(86_400);
-    let rem = t.rem_euclid(86_400);
-    // Howard Hinnant's days-from-civil inverse.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let y = if m <= 2 { y + 1 } else { y };
-    (y, m, d, (rem / 3600) as u32, ((rem % 3600) / 60) as u32)
+    let time = Timestamp::from_second(i64::try_from(secs).unwrap_or(i64::MAX)).unwrap_or(Timestamp::MAX).to_zoned_datetime(zone());
+    let (y, m, d) = date_parts(time.date());
+    (y, m, d, time.hour() as u32, time.minute() as u32)
 }
 
-/// Days since 1970-01-01 of a proleptic Gregorian date (Hinnant's
-/// days-from-civil).
+/// Civil date of a day number since 1970-01-01, clamped to the supported calendar.
+pub fn from_days(days: i64) -> (i64, u32, u32) {
+    date_parts(EPOCH.saturating_add(jiff::SignedDuration::from_secs(days.saturating_mul(DAY))))
+}
+
+/// Days since 1970-01-01. A day outside its month rolls into the adjacent month.
 pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m as i64 + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    let first = Date::new(y.clamp(-9999, 9999) as i16, m.clamp(1, 12) as i8, 1).unwrap();
+    first.duration_since(EPOCH).as_secs() / DAY + i64::from(d) - 1
 }
 
-/// Unix seconds of a local date and time (inverse of `civil`).
+fn datetime(y: i64, m: u32, d: u32, h: u32, mi: u32, sec: u32) -> Option<DateTime> {
+    DateTime::new(y.try_into().ok()?, m.try_into().ok()?, d.try_into().ok()?, h.try_into().ok()?, mi.try_into().ok()?, sec.try_into().ok()?, 0).ok()
+}
+
+/// Unix seconds of a local date and time. On a DST fold choose the earlier
+/// occurrence, and in a gap move forward by the change in offset.
 pub fn local_to_unix(y: i64, m: u32, d: u32, h: u32, mi: u32) -> i64 {
-    days_from_civil(y, m, d) * 86_400 + (h * 3600 + mi * 60) as i64 - local_offset()
+    datetime(y, m, d, h, mi, 0).and_then(|dt| zone().to_timestamp(dt).ok()).map_or(0, Timestamp::as_second)
+}
+
+/// Local wall-clock milliseconds, at the offset in effect at `unix_ms`.
+pub fn local_wall_ms(unix_ms: i64) -> i64 {
+    Timestamp::from_millisecond(unix_ms).map_or(unix_ms, |ts| unix_ms + i64::from(zone().to_offset(ts).seconds()) * 1000)
+}
+
+/// A local wall-clock value interpreted using the same DST rule as `local_to_unix`.
+pub fn wall_to_unix_ms(wall_ms: i64) -> i64 {
+    Timestamp::from_millisecond(wall_ms).ok()
+        .and_then(|ts| zone().to_timestamp(ts.to_zoned_datetime(TimeZone::UTC).datetime()).ok())
+        .map_or(wall_ms, Timestamp::as_millisecond)
 }
 
 /// Unix seconds of a date as front matter writes one: `2024-03-05` or
@@ -50,13 +63,13 @@ pub fn local_to_unix(y: i64, m: u32, d: u32, h: u32, mi: u32) -> i64 {
 /// anything else, or a date that does not exist.
 pub fn parse_date(s: &str) -> Option<u64> {
     let s = s.trim();
-    let s = s.strip_prefix(['"', '\'']).and_then(|r| r.strip_suffix(['"', '\''])).unwrap_or(s).trim();
+    let s = if let Some(q @ ('"' | '\'')) = s.chars().next() { s.get(1..)?.strip_suffix(q)?.trim() } else { s };
     let num = |t: &str, min: usize, max: usize| (t.len() >= min && t.len() <= max && t.bytes().all(|b| b.is_ascii_digit())).then(|| t.parse::<u32>().ok()).flatten();
     let (date, rest) = match s.find(['T', 't', ' ']) { Some(i) => (&s[..i], s[i + 1..].trim_start()), None => (s, "") };
     let sep = if date.contains('/') { '/' } else { '-' };
     let mut d = date.split(sep);
     let (y, m, day) = (num(d.next()?, 4, 4)? as i64, num(d.next()?, 1, 2)?, num(d.next()?, 1, 2)?);
-    if d.next().is_some() || !(1..=12).contains(&m) || day == 0 || day > days_in_month(y, m) { return None; }
+    if d.next().is_some() || (rest.is_empty() && date.len() < s.len()) { return None; }
     let (mut h, mut mi, mut sec, mut zone) = (0, 0, 0, None);
     if !rest.is_empty() {
         // The time, then what is left is the zone.
@@ -65,36 +78,59 @@ pub fn parse_date(s: &str) -> Option<u64> {
         let mut t = time.split(':');
         h = num(t.next()?, 1, 2)?;
         mi = num(t.next()?, 2, 2)?;
-        if let Some(x) = t.next() { sec = num(x.split('.').next()?, 2, 2)?; }
-        if t.next().is_some() || h > 23 || mi > 59 || sec > 60 { return None; }
+        if let Some(x) = t.next() {
+            let (seconds, fraction) = x.split_once('.').unwrap_or((x, "0"));
+            if fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) { return None; }
+            sec = num(seconds, 2, 2)?;
+        }
+        if t.next().is_some() || sec > 60 { return None; }
         if z == "Z" || z == "z" { zone = Some(0); }
         else if !z.is_empty() {
             let sign = match z.as_bytes()[0] { b'+' => 1, b'-' => -1, _ => return None };
             let z = &z[1..];
-            let (zh, zm) = match z.split_once(':') { Some((a, b)) => (num(a, 1, 2)?, num(b, 2, 2)?), None if z.len() == 4 => (num(&z[..2], 2, 2)?, num(&z[2..], 2, 2)?), None => (num(z, 1, 2)?, 0) };
+            let (zh, zm) = match z.split_once(':') { Some((a, b)) => (num(a, 1, 2)?, num(b, 2, 2)?), None if z.len() == 4 && z.is_ascii() => (num(&z[..2], 2, 2)?, num(&z[2..], 2, 2)?), None => (num(z, 1, 2)?, 0) };
             if zh > 14 || zm > 59 { return None; }
             zone = Some(sign * (zh as i64 * 3600 + zm as i64 * 60));
         }
     }
+    let dt = datetime(y, m, day, h, mi, sec.min(59))?;
     let t = match zone {
-        Some(off) => days_from_civil(y, m, day) * 86_400 + (h * 3600 + mi * 60 + sec) as i64 - off,
-        None => local_to_unix(y, m, day, h, mi) + sec as i64,
+        Some(off) => Offset::from_seconds(off as i32).ok()?.to_timestamp(dt).ok()?,
+        None => self::zone().to_timestamp(dt).ok()?,
     };
-    u64::try_from(t).ok()
+    u64::try_from(t.as_second() + i64::from(sec == 60)).ok()
+}
+
+/// Strict `YYYY-MM-DD` (1–2 digit month/day), validated against the calendar.
+pub fn parse_ymd(s: &str) -> Option<(i64, u32, u32)> {
+    let mut p = s.split('-');
+    let (y, m, d) = (p.next()?, p.next()?, p.next()?);
+    if p.next().is_some()
+        || y.len() != 4
+        || m.is_empty()
+        || d.is_empty()
+        || m.len() > 2
+        || d.len() > 2
+        || !y.as_bytes().iter().chain(m.as_bytes()).chain(d.as_bytes()).all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let (y, m, d): (i64, u32, u32) = (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);
+    ((1..=12).contains(&m) && (1..=days_in_month(y, m)).contains(&d)).then_some((y, m, d))
 }
 
 pub fn days_in_month(y: i64, m: u32) -> u32 {
-    match m {
-        2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
+    Date::new(y.clamp(-9999, 9999) as i16, m.clamp(1, 12) as i8, 1).unwrap().days_in_month() as u32
+}
+
+/// 0 = Monday … 6 = Sunday, of a day number since 1970-01-01.
+pub fn weekday_of_days(days: i64) -> u32 {
+    (days + 3).rem_euclid(7) as u32
 }
 
 /// 0 = Monday … 6 = Sunday.
 pub fn weekday(y: i64, m: u32, d: u32) -> u32 {
-    (days_from_civil(y, m, d) + 3).rem_euclid(7) as u32
+    weekday_of_days(days_from_civil(y, m, d))
 }
 
 /// Wall-clock unix milliseconds.
@@ -103,35 +139,8 @@ pub fn now_ms() -> u64 {
 }
 
 pub fn local_offset() -> i64 {
-    use std::sync::OnceLock;
-    static OFF: OnceLock<i64> = OnceLock::new();
-    *OFF.get_or_init(system_offset)
-}
-
-/// The browser knows the zone; there is no `date` to run.
-#[cfg(target_family = "wasm")]
-fn system_offset() -> i64 { -(js_sys::Date::new_0().get_timezone_offset() as i64) * 60 }
-
-#[cfg(not(target_family = "wasm"))]
-fn system_offset() -> i64 {
-    // `date +%z` prints e.g. +0800.
-    let mut date = std::process::Command::new("date");
-    // On Windows only a `date.exe` on PATH (Git's) answers: without a console window.
-    #[cfg(target_os = "windows")]
-    { use std::os::windows::process::CommandExt; date.creation_flags(0x0800_0000); }
-    date.arg("+%z")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| {
-            let s = s.trim();
-            let sign = if s.starts_with('-') { -1 } else { 1 };
-            let digits = s.trim_start_matches(['+', '-']);
-            let h: i64 = digits.get(0..2)?.parse().ok()?;
-            let m: i64 = digits.get(2..4)?.parse().ok()?;
-            Some(sign * (h * 3600 + m * 60))
-        })
-        .unwrap_or(8 * 3600)
+    let now = Timestamp::from_second(now() as i64).unwrap_or(Timestamp::UNIX_EPOCH);
+    i64::from(zone().to_offset(now).seconds())
 }
 
 /// `format` with the local date and time of unix `secs` filled in, for the names quick notes
@@ -157,6 +166,21 @@ pub fn expand_date(format: &str, secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{expand_date, local_to_unix, parse_date};
+
+    #[test]
+    fn civil_calendar_and_dst_disambiguation() {
+        use super::{datetime, days_from_civil, from_days};
+        use jiff::tz::TimeZone;
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(from_days(-1), (1969, 12, 31));
+        assert_eq!(from_days(days_from_civil(2000, 2, 29)), (2000, 2, 29));
+        let zone = TimeZone::get("America/New_York").unwrap();
+        let resolve = |m, d, h| zone.to_timestamp(datetime(2024, m, d, h, 30, 0).unwrap()).unwrap().to_zoned_datetime(zone.clone());
+        let spring = resolve(3, 10, 2);
+        assert_eq!((spring.hour(), spring.offset().seconds()), (3, -4 * 3600));
+        let fall = resolve(11, 3, 1);
+        assert_eq!((fall.hour(), fall.offset().seconds()), (1, -4 * 3600));
+    }
 
     #[test]
     fn front_matter_dates() {

@@ -304,9 +304,11 @@ impl Editor {
         self.probes.borrow_mut().clear();
         self.callout_zone.borrow_mut().clear();
         let mut out = vec![];
-        if self.read_only {
-            // Only the right-click menu's 复制 / 全选.
-            if let Some(Menu::Ctx { pos, kind: kind @ CtxKind::ReadOnly { .. }, sub }) = self.menu.clone() {
+        if self.read_only || self.source_mode {
+            // Only the right-click menu's 复制 / 全选 (and cut/paste in editable source mode).
+            if let Some(Menu::Ctx { pos, kind, sub }) = self.menu.clone()
+                && (!self.read_only || matches!(kind, CtxKind::ReadOnly { .. }))
+            {
                 out.extend(self.ctx_menu(pos, kind, sub, cx));
             }
             return out;
@@ -347,7 +349,7 @@ impl Editor {
 
     /// The block that shows the handle this frame.
     pub(super) fn handle_block(&self) -> Option<BlockId> {
-        if self.read_only || self.dragging || self.slash.is_some() || self.block_drag.as_ref().is_some_and(|d| d.started) {
+        if self.source_mode || self.read_only || self.dragging || self.slash.is_some() || self.block_drag.as_ref().is_some_and(|d| d.started) {
             return None;
         }
         match &self.menu {

@@ -1203,6 +1203,20 @@ impl Core {
         find(&self.doc.blocks, id)
     }
 
+    /// The first block containing a footnote reference `[^id]`, in reading order.
+    pub fn footnote_ref_block(&self, id: &str) -> Option<BlockId> {
+        fn find(list: &[Block], id: &str) -> Option<BlockId> {
+            list.iter().find_map(|b| {
+                if b.text.runs.iter().any(|r| r.marks.inline.as_ref().and_then(Inline::footnote) == Some(id)) {
+                    Some(b.id)
+                } else {
+                    find(&b.children, id)
+                }
+            })
+        }
+        find(&self.doc.blocks, id)
+    }
+
     pub fn doc_link_at(&self, p: Pos) -> Option<InlineDocLink> {
         self.object_at(p)?.doc_link().cloned()
     }
@@ -3496,6 +3510,7 @@ impl Core {
             ordered: matches!(kind, Some(BlockKind::Ordered { .. })),
             todo: matches!(kind, Some(BlockKind::Todo { .. })),
             quote: self.parent_kind_is(id, |k| matches!(k, BlockKind::Quote)),
+            quote_depth: 0,
             code_divider: self.parent_kind_is(id, |k| matches!(k, BlockKind::Callout { .. })),
             file: false,
             alt: false,

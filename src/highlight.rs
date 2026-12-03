@@ -1,14 +1,21 @@
-//! Code block syntax colouring: a small lexer for the common languages,
-//! coloured with a light code palette (muted red keywords, olive names,
-//! ochre strings, blue types, violet numbers). Unknown languages (and
-//! Plain Text) stay uncoloured.
+//! Code block syntax colouring backed by `syntect` + `two-face` (Sublime Text
+//! grammars with the pure-Rust `fancy-regex` engine), mapped onto the active
+//! Quiet editor theme tokens (or VS Code Dark+ / Light+ inside Markdown source
+//! view). Unknown languages (and Plain Text) stay uncoloured.
 
 use crate::theme::c;
 use gpui::Hsla;
 use std::ops::Range;
+use std::sync::OnceLock;
+use two_face::re_exports::syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
+use two_face::re_exports::syntect::util::LinesWithEndings;
 
 /// A coloured range; `true` = italic (comments).
 pub type Span = (Range<usize>, Hsla, bool);
+
+/// Skip syntect on huge blobs or minified single lines so typing never stalls.
+const MAX_HIGHLIGHT_BYTES: usize = 256 * 1024;
+const MAX_LINE_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tok {
@@ -17,15 +24,94 @@ enum Tok {
     Literal,
     String,
     Number,
-    BuiltIn,
     Type,
     Title,
     Tag,
     Attr,
 }
 
-/// The theme's `.token.*` colours (the light code palette by default).
+thread_local! {
+    /// When true (Markdown source view), code & HTML highlighters use the VS Code Dark+ / Light+ palette.
+    static VSCODE_PALETTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn rgb_hex(v: u32) -> Hsla {
+    gpui::rgb(v).into()
+}
+
+fn vscode_tok_color(t: Tok) -> Hsla {
+    let dark = crate::theme::dark();
+    rgb_hex(match (dark, t) {
+        (true, Tok::Comment) => 0x6a9955,
+        (true, Tok::Keyword | Tok::Literal | Tok::Tag) => 0x569cd6,
+        (true, Tok::String) => 0xce9178,
+        (true, Tok::Number) => 0xb5cea8,
+        (true, Tok::Title) => 0xdcdcaa,
+        (true, Tok::Type) => 0x4ec9b0,
+        (true, Tok::Attr) => 0x9cdcfe,
+        (false, Tok::Comment) => 0x008000,
+        (false, Tok::Keyword | Tok::Literal) => 0x0000ff,
+        (false, Tok::Tag) => 0x800000,
+        (false, Tok::String) => 0xa31515,
+        (false, Tok::Number) => 0x098658,
+        (false, Tok::Title) => 0x795e26,
+        (false, Tok::Type) => 0x267f99,
+        (false, Tok::Attr) => 0xe50000,
+    })
+}
+
+fn vscode_md_style(t: fdl_core::markdown::MdToken) -> (Hsla, bool) {
+    use fdl_core::markdown::MdToken::*;
+    let dark = crate::theme::dark();
+    let (hex, italic) = match (dark, t) {
+        (true, Heading | Bold) => (0x569cd6, false),
+        (true, Italic) => (0x9cdcfe, true),
+        (true, Strike | Fence | Punct | Rule | TablePipe | FrontMatterPunct) => (0x808080, false),
+        (true, InlineCode | FrontMatterValue) => (0xce9178, false),
+        (true, FenceLang | LinkText | Footnote) => (0x4ec9b0, false),
+        (true, Quote) => (0x6a9955, true),
+        (true, Alert) => (0xc586c0, false),
+        (true, ListMarker) => (0x6796e6, false),
+        (true, LinkUrl | FrontMatterKey) => (0x9cdcfe, false),
+        (true, Math) => (0xdcdcaa, false),
+        (false, Heading | Fence) => (0x800000, false),
+        (false, Bold) => (0x000080, false),
+        (false, Italic) => (0x001080, true),
+        (false, Strike | Punct | Rule | TablePipe | FrontMatterPunct) => (0x6e7781, false),
+        (false, InlineCode | FrontMatterValue) => (0xa31515, false),
+        (false, FenceLang | Footnote) => (0x267f99, false),
+        (false, Quote) => (0x008000, true),
+        (false, Alert) => (0xaf00db, false),
+        (false, ListMarker | LinkText | FrontMatterKey) => (0x0451a5, false),
+        (false, LinkUrl) => (0x0000ff, false),
+        (false, Math) => (0x795e26, false),
+    };
+    (rgb_hex(hex), italic)
+}
+
+/// Official GitHub Primer Dark syntax palette (`@primer/primitives` / `github-markdown-css`),
+/// used when the active document theme is GitHub in dark mode instead of lightness-inverting Light.
+fn github_dark_tok_color(t: Tok) -> Hsla {
+    rgb_hex(match t {
+        Tok::Comment => 0x8b949e,
+        Tok::Keyword => 0xff7b72,
+        Tok::Tag => 0x7ee787,
+        Tok::String => 0xa5d6ff,
+        Tok::Number | Tok::Literal | Tok::Attr => 0x79c0ff,
+        Tok::Type => 0xffa657,
+        Tok::Title => 0xd2a8ff,
+    })
+}
+
+/// The theme's `.token.*` colours (the light code palette by default), GitHub Primer Dark
+/// in dark mode for the GitHub theme, or VS Code Dark+ / Light+ in Markdown source view.
 fn color(t: Tok) -> Hsla {
+    if VSCODE_PALETTE.with(|p| p.get()) {
+        return vscode_tok_color(t);
+    }
+    if crate::theme::dark() && crate::settings::prefs().theme_id() == "github" {
+        return github_dark_tok_color(t);
+    }
     let key = match t {
         Tok::Comment => "syntax.comment",
         Tok::Keyword => "syntax.keyword",
@@ -35,546 +121,318 @@ fn color(t: Tok) -> Hsla {
         Tok::String => "syntax.string",
         Tok::Type => "syntax.type",
         Tok::Attr => "syntax.attr",
-        Tok::BuiltIn | Tok::Title => "syntax.function",
+        Tok::Title => "syntax.function",
     };
     crate::editor_theme::style().color(key).unwrap_or_else(|| c(0x8d9096))
 }
 
-#[derive(Default)]
-struct Syntax {
-    line_comments: &'static [&'static str],
-    block_comment: Option<(&'static str, &'static str)>,
-    quotes: &'static str,
-    keywords: &'static [&'static str],
-    literals: &'static [&'static str],
-    builtins: &'static [&'static str],
-    types: &'static [&'static str],
-    /// Keywords whose following identifier is a definition name (title).
-    defs: &'static [&'static str],
-    /// `name!` is a macro (Rust).
-    bang_macros: bool,
-    /// `$var` / `@var` style variables.
-    sigil_vars: &'static str,
-    /// Capitalised identifiers are types.
-    caps_types: bool,
-    case_insensitive: bool,
-    /// Python-style `f"…"` prefixes and `"""…"""` strings.
-    py_strings: bool,
+fn syntax_set() -> &'static SyntaxSet {
+    static SET: OnceLock<SyntaxSet> = OnceLock::new();
+    SET.get_or_init(two_face::syntax::extra_newlines)
 }
 
-const C_LIKE_LITERALS: &[&str] = &["true", "false", "null", "nullptr", "NULL", "undefined", "nil", "None", "True", "False"];
+struct Scopes {
+    comment: Scope,
+    string: Scope,
+    storage_string: Scope,
+    meta_mapping_key: Scope,
+    meta_interpolation: Scope,
+    constant_numeric: Scope,
+    constant_lang: Scope,
+    constant_char: Scope,
+    constant_other: Scope,
+    entity_tag: Scope,
+    entity_attr: Scope,
+    entity_fn: Scope,
+    entity_section: Scope,
+    entity_type: Scope,
+    entity_struct: Scope,
+    entity_enum: Scope,
+    entity_trait: Scope,
+    entity_class: Scope,
+    entity_interface: Scope,
+    entity_inherited: Scope,
+    support_fn: Scope,
+    support_macro: Scope,
+    support_type: Scope,
+    support_type_prop: Scope,
+    support_class: Scope,
+    support_const: Scope,
+    variable_fn: Scope,
+    variable_lang: Scope,
+    keyword_op: Scope,
+    keyword_op_word: Scope,
+    keyword: Scope,
+    storage: Scope,
+    markup_inserted: Scope,
+    markup_deleted: Scope,
+    markup_changed: Scope,
+    meta_diff_range: Scope,
+    meta_diff_header: Scope,
+}
 
-fn syntax(lang: &str) -> Option<Syntax> {
-    let s = match lang {
-        "Rust" => Syntax {
-            line_comments: &["//"],
-            block_comment: Some(("/*", "*/")),
-            quotes: "\"",
-            keywords: &[
-                "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "fn", "for", "if",
-                "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self", "static",
-                "struct", "super", "trait", "type", "unsafe", "use", "where", "while", "union", "macro_rules",
-            ],
-            literals: &["true", "false", "Some", "None", "Ok", "Err"],
-            types: &[
-                "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64", "str",
-                "char", "bool", "Box", "Option", "Result", "String", "Vec",
-            ],
-            defs: &["fn", "struct", "enum", "trait", "mod", "type", "union"],
-            bang_macros: true,
-            ..Default::default()
-        },
-        "JavaScript" | "TypeScript" | "CoffeeScript" | "JSON" => Syntax {
-            line_comments: &["//"],
-            block_comment: Some(("/*", "*/")),
-            quotes: "\"'`",
-            keywords: &[
-                "as", "async", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete",
-                "do", "else", "enum", "export", "extends", "finally", "for", "from", "function", "get", "if", "implements",
-                "import", "in", "instanceof", "interface", "let", "new", "of", "private", "protected", "public", "readonly",
-                "return", "set", "static", "super", "switch", "this", "throw", "try", "type", "typeof", "var", "void", "while",
-                "with", "yield", "declare", "namespace", "abstract", "keyof",
-            ],
-            literals: &["true", "false", "null", "undefined", "NaN", "Infinity"],
-            builtins: &[
-                "console", "window", "document", "Math", "JSON", "Promise", "Object", "Array", "String", "Number", "Boolean",
-                "Symbol", "Map", "Set", "Date", "Error", "RegExp", "require", "module", "exports", "parseInt", "parseFloat",
-            ],
-            types: &["string", "number", "boolean", "any", "unknown", "never", "object", "bigint"],
-            defs: &["function", "class", "interface"],
-            ..Default::default()
-        },
-        "Python" => Syntax {
-            line_comments: &["#"],
-            quotes: "\"'",
-            keywords: &[
-                "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except",
-                "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass",
-                "raise", "return", "try", "while", "with", "yield", "match", "case",
-            ],
-            literals: &["True", "False", "None"],
-            builtins: &[
-                "print", "len", "range", "int", "str", "float", "list", "dict", "set", "tuple", "open", "super", "isinstance",
-                "enumerate", "zip", "map", "filter", "sorted", "sum", "min", "max", "abs", "type", "object", "self",
-            ],
-            defs: &["def", "class"],
-            py_strings: true,
-            ..Default::default()
-        },
-        "Go" => Syntax {
-            line_comments: &["//"],
-            block_comment: Some(("/*", "*/")),
-            quotes: "\"'`",
-            keywords: &[
-                "break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough", "for", "func", "go",
-                "goto", "if", "import", "interface", "map", "package", "range", "return", "select", "struct", "switch", "type",
-                "var",
-            ],
-            literals: &["true", "false", "nil", "iota"],
-            builtins: &["append", "cap", "close", "copy", "delete", "len", "make", "new", "panic", "print", "println", "recover"],
-            types: &[
-                "bool", "byte", "error", "float32", "float64", "int", "int8", "int16", "int32", "int64", "rune", "string",
-                "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "any",
-            ],
-            defs: &["func"],
-            ..Default::default()
-        },
-        "Java" | "Kotlin" | "C#" | "C" | "C++" | "Objective-C" | "Swift" | "Dart" | "Scala" | "Groovy" | "D" | "Apex"
-        | "Solidity" | "OpenGL Shading Language" | "ProtoBuf" | "Thrift" | "PHP" => Syntax {
-            line_comments: &["//"],
-            block_comment: Some(("/*", "*/")),
-            quotes: "\"'",
-            keywords: &[
-                "abstract", "auto", "break", "case", "catch", "class", "const", "continue", "default", "delete", "do", "else",
-                "enum", "explicit", "export", "extends", "extern", "final", "finally", "for", "fun", "func", "function", "goto",
-                "if", "implements", "import", "include", "inline", "interface", "internal", "let", "namespace", "new",
-                "object", "operator", "override", "package", "private", "protected", "public", "return", "sealed", "sizeof",
-                "static", "struct", "switch", "template", "this", "throw", "throws", "try", "typedef", "typename", "union",
-                "using", "val", "var", "virtual", "volatile", "while", "when", "yield", "async", "await", "guard", "in", "is",
-                "as", "self", "super", "message", "service", "rpc", "returns", "contract", "pragma", "echo",
-            ],
-            literals: C_LIKE_LITERALS,
-            types: &[
-                "int", "long", "short", "char", "float", "double", "void", "bool", "boolean", "byte", "unsigned", "signed",
-                "string", "String", "Int", "Double", "Float", "Bool", "Unit", "size_t", "uint8_t", "uint32_t", "int32_t",
-                "int64_t", "uint64_t", "vec2", "vec3", "vec4", "mat4", "int32", "int64", "uint32", "uint64",
-            ],
-            defs: &["class", "struct", "interface", "enum", "fun", "func", "function", "message", "service", "contract"],
-            sigil_vars: if lang == "PHP" { "$" } else { "" },
-            ..Default::default()
-        },
-        "Bash" | "Shell" | "PowerShell" | "Dockerfile" | "Makefile" | "CMake" | "Nginx" | "Apache" | "Perl" => Syntax {
-            line_comments: &["#"],
-            quotes: "\"'",
-            keywords: &[
-                "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function",
-                "return", "local", "export", "select", "FROM", "RUN", "CMD", "COPY", "ADD", "ENV", "ARG", "WORKDIR",
-                "EXPOSE", "ENTRYPOINT", "USER", "VOLUME", "LABEL", "sub", "my", "use",
-            ],
-            literals: &["true", "false"],
-            builtins: &[
-                "echo", "cd", "ls", "cat", "grep", "sed", "awk", "rm", "cp", "mv", "mkdir", "export", "source", "set", "unset",
-                "printf", "read", "exit", "sudo", "chmod", "chown", "git", "npm", "curl",
-            ],
-            sigil_vars: "$",
-            ..Default::default()
-        },
-        "SQL" => Syntax {
-            line_comments: &["--"],
-            block_comment: Some(("/*", "*/")),
-            quotes: "'\"`",
-            keywords: &[
-                "select", "from", "where", "and", "or", "not", "insert", "into", "values", "update", "set", "delete", "create",
-                "table", "drop", "alter", "add", "index", "join", "left", "right", "inner", "outer", "on", "group", "by", "order",
-                "having", "limit", "offset", "as", "distinct", "union", "all", "case", "when", "then", "else", "end", "in",
-                "is", "like", "between", "exists", "primary", "key", "foreign", "references", "default", "asc", "desc", "with",
-            ],
-            literals: &["null", "true", "false"],
-            builtins: &["count", "sum", "avg", "min", "max", "coalesce", "now", "concat"],
-            types: &["int", "integer", "varchar", "text", "char", "date", "datetime", "timestamp", "boolean", "decimal", "float", "bigint"],
-            case_insensitive: true,
-            ..Default::default()
-        },
-        "Ruby" => Syntax {
-            line_comments: &["#"],
-            quotes: "\"'",
-            keywords: &[
-                "alias", "and", "begin", "break", "case", "class", "def", "defined?", "do", "else", "elsif", "end", "ensure",
-                "for", "if", "in", "module", "next", "not", "or", "redo", "rescue", "retry", "return", "self", "super", "then",
-                "undef", "unless", "until", "when", "while", "yield", "require", "attr_accessor",
-            ],
-            literals: &["true", "false", "nil"],
-            builtins: &["puts", "print", "p"],
-            defs: &["def", "class", "module"],
-            sigil_vars: "@$",
-            caps_types: true,
-            ..Default::default()
-        },
-        "Lua" => Syntax {
-            line_comments: &["--"],
-            quotes: "\"'",
-            keywords: &[
-                "and", "break", "do", "else", "elseif", "end", "for", "function", "goto", "if", "in", "local", "not", "or",
-                "repeat", "return", "then", "until", "while",
-            ],
-            literals: &["true", "false", "nil"],
-            builtins: &["print", "pairs", "ipairs", "require", "table", "string", "math", "type", "tostring", "tonumber"],
-            defs: &["function"],
-            ..Default::default()
-        },
-        "YAML" | "TOML" | "Properties" => Syntax { line_comments: &["#"], quotes: "\"'", literals: &["true", "false", "null", "yes", "no", "~"], ..Default::default() },
-        "R" | "Julia" | "MATLAB" | "Haskell" | "Erlang" | "Elixir" | "Lisp" | "Scheme" | "Fortran" | "SAS" | "VBScript"
-        | "Visual Basic" | "Delphi" | "Ada" | "COBOL" | "Prolog" | "VHDL" | "Verilog" | "GraphQL" | "ABAP" => Syntax {
-            line_comments: match lang {
-                "MATLAB" | "Erlang" | "Prolog" => &["%"],
-                "Haskell" | "Ada" | "VHDL" => &["--"],
-                "Lisp" | "Scheme" => &[";"],
-                "Fortran" => &["!"],
-                "VBScript" | "Visual Basic" => &["'"],
-                "Verilog" | "Delphi" => &["//"],
-                _ => &["#"],
-            },
-            quotes: "\"",
-            keywords: &[
-                "function", "end", "if", "else", "elseif", "for", "while", "return", "in", "do", "then", "module", "let", "where",
-                "case", "of", "import", "begin", "procedure", "program", "var", "const", "type", "begin", "query", "mutation",
-                "fragment", "Dim", "Sub", "Function", "End", "If", "Then", "Else", "For", "Next", "entity", "architecture",
-                "signal", "process", "always", "assign", "wire", "reg", "input", "output", "define", "lambda",
-            ],
-            literals: &["true", "false", "TRUE", "FALSE", "NULL", "nothing", "Nothing", "nil", "#t", "#f"],
-            ..Default::default()
-        },
-        _ => return None,
+fn scopes() -> &'static Scopes {
+    static SCOPES: OnceLock<Scopes> = OnceLock::new();
+    SCOPES.get_or_init(|| {
+        let s = |name: &str| Scope::new(name).expect("valid static scope");
+        Scopes {
+            comment: s("comment"),
+            string: s("string"),
+            storage_string: s("storage.type.string"),
+            meta_mapping_key: s("meta.mapping.key"),
+            meta_interpolation: s("meta.interpolation"),
+            constant_numeric: s("constant.numeric"),
+            constant_lang: s("constant.language"),
+            constant_char: s("constant.character"),
+            constant_other: s("constant.other"),
+            entity_tag: s("entity.name.tag"),
+            entity_attr: s("entity.other.attribute-name"),
+            entity_fn: s("entity.name.function"),
+            entity_section: s("entity.name.section"),
+            entity_type: s("entity.name.type"),
+            entity_struct: s("entity.name.struct"),
+            entity_enum: s("entity.name.enum"),
+            entity_trait: s("entity.name.trait"),
+            entity_class: s("entity.name.class"),
+            entity_interface: s("entity.name.interface"),
+            entity_inherited: s("entity.other.inherited-class"),
+            support_fn: s("support.function"),
+            support_macro: s("support.macro"),
+            support_type: s("support.type"),
+            support_type_prop: s("support.type.property-name"),
+            support_class: s("support.class"),
+            support_const: s("support.constant"),
+            variable_fn: s("variable.function"),
+            variable_lang: s("variable.language"),
+            keyword_op: s("keyword.operator"),
+            keyword_op_word: s("keyword.operator.word"),
+            keyword: s("keyword"),
+            storage: s("storage"),
+            markup_inserted: s("markup.inserted"),
+            markup_deleted: s("markup.deleted"),
+            markup_changed: s("markup.changed"),
+            meta_diff_range: s("meta.diff.range"),
+            meta_diff_header: s("meta.diff.header"),
+        }
+    })
+}
+
+fn classify_stack(stack: &[Scope]) -> Option<Tok> {
+    let sc = scopes();
+    for &scope in stack.iter().rev() {
+        if sc.comment.is_prefix_of(scope) {
+            return Some(Tok::Comment);
+        }
+        if sc.storage_string.is_prefix_of(scope) {
+            return Some(Tok::String);
+        }
+        if sc.string.is_prefix_of(scope) {
+            if stack.iter().any(|&outer| sc.meta_mapping_key.is_prefix_of(outer)) {
+                return Some(Tok::Attr);
+            }
+            return Some(Tok::String);
+        }
+        if sc.meta_interpolation.is_prefix_of(scope) {
+            return None;
+        }
+        if sc.constant_numeric.is_prefix_of(scope) {
+            return Some(Tok::Number);
+        }
+        if sc.constant_lang.is_prefix_of(scope)
+            || sc.constant_char.is_prefix_of(scope)
+            || sc.constant_other.is_prefix_of(scope)
+            || sc.support_const.is_prefix_of(scope)
+        {
+            return Some(Tok::Literal);
+        }
+        if sc.entity_tag.is_prefix_of(scope) {
+            return Some(Tok::Tag);
+        }
+        if sc.entity_attr.is_prefix_of(scope) || sc.support_type_prop.is_prefix_of(scope) {
+            return Some(Tok::Attr);
+        }
+        if sc.entity_fn.is_prefix_of(scope)
+            || sc.entity_section.is_prefix_of(scope)
+            || sc.variable_fn.is_prefix_of(scope)
+            || sc.support_fn.is_prefix_of(scope)
+            || sc.support_macro.is_prefix_of(scope)
+        {
+            return Some(Tok::Title);
+        }
+        if sc.entity_type.is_prefix_of(scope)
+            || sc.entity_struct.is_prefix_of(scope)
+            || sc.entity_enum.is_prefix_of(scope)
+            || sc.entity_trait.is_prefix_of(scope)
+            || sc.entity_class.is_prefix_of(scope)
+            || sc.entity_interface.is_prefix_of(scope)
+            || sc.entity_inherited.is_prefix_of(scope)
+            || sc.support_type.is_prefix_of(scope)
+            || sc.support_class.is_prefix_of(scope)
+        {
+            return Some(Tok::Type);
+        }
+        if sc.keyword_op_word.is_prefix_of(scope) {
+            return Some(Tok::Keyword);
+        }
+        if sc.keyword_op.is_prefix_of(scope) {
+            return None;
+        }
+        if sc.keyword.is_prefix_of(scope) || sc.storage.is_prefix_of(scope) || sc.variable_lang.is_prefix_of(scope) {
+            return Some(Tok::Keyword);
+        }
+        if sc.markup_inserted.is_prefix_of(scope) {
+            return Some(Tok::Title);
+        }
+        if sc.markup_deleted.is_prefix_of(scope) {
+            return Some(Tok::Keyword);
+        }
+        if sc.markup_changed.is_prefix_of(scope)
+            || sc.meta_diff_range.is_prefix_of(scope)
+            || sc.meta_diff_header.is_prefix_of(scope)
+        {
+            return Some(Tok::Type);
+        }
+    }
+    None
+}
+
+fn find_syntax<'a>(ss: &'a SyntaxSet, lang: &str) -> Option<&'a SyntaxReference> {
+    let trimmed = lang.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("plain text")
+        || trimmed.eq_ignore_ascii_case("plaintext")
+        || trimmed.eq_ignore_ascii_case("text")
+        || trimmed.eq_ignore_ascii_case("txt")
+    {
+        return None;
+    }
+    if trimmed.eq_ignore_ascii_case("shell") {
+        return ss.find_syntax_by_token("sh");
+    }
+    if let Some(s) = ss.find_syntax_by_token(trimmed) {
+        return Some(s);
+    }
+    if let Some((_, token, aliases)) = fdl_core::lang::LANGS.iter().find(|(name, _, _)| *name == trimmed) {
+        if let Some(s) = ss.find_syntax_by_token(token) {
+            return Some(s);
+        }
+        for alias in *aliases {
+            if let Some(s) = ss.find_syntax_by_token(alias) {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+fn highlight_syntect(lang: &str, text: &str) -> Vec<Span> {
+    if text.is_empty() || text.len() > MAX_HIGHLIGHT_BYTES {
+        return vec![];
+    }
+    let ss = syntax_set();
+    let Some(syntax) = find_syntax(ss, lang) else {
+        return vec![];
     };
-    Some(s)
-}
+    let mut state = ParseState::new(syntax);
+    let mut stack = ScopeStack::new();
+    let mut out: Vec<Span> = vec![];
+    let mut line_start = 0usize;
 
-fn is_ident_start(ch: char) -> bool {
-    ch.is_alphabetic() || ch == '_'
-}
+    let mut emit = |range: Range<usize>, tok: Tok| {
+        if range.start >= range.end {
+            return;
+        }
+        let col = color(tok);
+        let italic = tok == Tok::Comment;
+        if let Some(last) = out.last_mut()
+            && last.0.end == range.start
+            && last.1 == col
+            && last.2 == italic
+        {
+            last.0.end = range.end;
+        } else {
+            out.push((range, col, italic));
+        }
+    };
 
-fn is_ident(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
+    for line in LinesWithEndings::from(text) {
+        if line.len() <= MAX_LINE_BYTES
+            && let Ok(ops) = state.parse_line(line, ss)
+        {
+            let content_len = line.trim_end_matches(['\r', '\n']).len();
+            let mut pos = 0usize;
+            for (at, op) in ops {
+                let end = at.min(content_len);
+                if end > pos
+                    && let Some(tok) = classify_stack(stack.as_slice())
+                {
+                    emit(line_start + pos..line_start + end, tok);
+                }
+                if stack.apply(&op).is_err() {
+                    break;
+                }
+                pos = at.min(line.len());
+            }
+            if content_len > pos
+                && let Some(tok) = classify_stack(stack.as_slice())
+            {
+                emit(line_start + pos..line_start + content_len, tok);
+            }
+        }
+        line_start += line.len();
+    }
+    out
 }
 
 pub fn spans(lang: &str, text: &str) -> Vec<Span> {
-    match lang {
-        "HTML" | "XML" | "HTMLBars" | "Django" => markup(text),
-        "CSS" | "SCSS" => css(text),
-        "Diff" => diff(text),
-        "Markdown" => markdown(text),
-        _ => match syntax(lang) {
-            Some(s) => code(&s, text),
-            None => vec![],
-        },
+    if lang == "Markdown" {
+        return markdown(text);
     }
-}
-
-fn push(out: &mut Vec<Span>, r: Range<usize>, t: Tok) {
-    if r.start < r.end {
-        out.push((r, color(t), t == Tok::Comment));
-    }
-}
-
-/// End of a quoted string starting at `i` (handles backslash escapes;
-/// unterminated strings run to the end of the line).
-fn string_end(text: &str, i: usize, q: char) -> usize {
-    let mut esc = false;
-    for (k, ch) in text[i + q.len_utf8()..].char_indices() {
-        let at = i + q.len_utf8() + k;
-        if esc {
-            esc = false;
-        } else if ch == '\\' {
-            esc = true;
-        } else if ch == q {
-            return at + ch.len_utf8();
-        } else if ch == '\n' && q != '`' {
-            return at;
-        }
-    }
-    text.len()
-}
-
-fn number_end(text: &str, i: usize) -> usize {
-    let b = text.as_bytes();
-    let mut j = i;
-    while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_' || (b[j] == b'.' && j + 1 < b.len() && b[j + 1].is_ascii_digit())) {
-        j += 1;
-    }
-    j
-}
-
-fn code(s: &Syntax, text: &str) -> Vec<Span> {
-    let mut out = vec![];
-    let mut i = 0;
-    let mut prev_word: Option<&str> = None;
-    let has = |list: &[&str], w: &str| {
-        if s.case_insensitive { list.iter().any(|k| k.eq_ignore_ascii_case(w)) } else { list.contains(&w) }
-    };
-    while i < text.len() {
-        let rest = &text[i..];
-        let ch = rest.chars().next().unwrap();
-        if let Some(lc) = s.line_comments.iter().find(|lc| rest.starts_with(**lc)) {
-            let _ = lc;
-            let end = rest.find('\n').map_or(text.len(), |k| i + k);
-            push(&mut out, i..end, Tok::Comment);
-            i = end;
-            continue;
-        }
-        if let Some((open, close)) = s.block_comment
-            && rest.starts_with(open)
-        {
-            let end = rest[open.len()..].find(close).map_or(text.len(), |k| i + open.len() + k + close.len());
-            push(&mut out, i..end, Tok::Comment);
-            i = end;
-            continue;
-        }
-        if s.py_strings && s.quotes.contains(ch) {
-            let triple: String = std::iter::repeat_n(ch, 3).collect();
-            if rest.starts_with(&triple) {
-                let end = rest[3..].find(&triple).map_or(text.len(), |k| i + 3 + k + 3);
-                push(&mut out, i..end, Tok::String);
-                i = end;
-                prev_word = None;
-                continue;
-            }
-        }
-        if s.quotes.contains(ch) {
-            // Rust lifetimes ('a) are not strings.
-            let lifetime = ch == '\'' && s.bang_macros && !rest[1..].chars().nth(1).is_some_and(|c| c == '\'') && !rest[1..].starts_with('\\');
-            if !lifetime {
-                let end = string_end(text, i, ch);
-                push(&mut out, i..end, Tok::String);
-                i = end;
-                prev_word = None;
-                continue;
-            }
-        }
-        if !s.sigil_vars.is_empty() && s.sigil_vars.contains(ch) {
-            let mut j = i + ch.len_utf8();
-            if text[j..].starts_with('{') {
-                j = text[j..].find('}').map_or(text.len(), |k| j + k + 1);
-            } else {
-                while let Some(c2) = text[j..].chars().next().filter(|c| is_ident(*c)) {
-                    j += c2.len_utf8();
-                }
-            }
-            if j > i + 1 {
-                push(&mut out, i..j, Tok::Type);
-                i = j;
-                continue;
-            }
-        }
-        if ch.is_ascii_digit() {
-            let end = number_end(text, i);
-            push(&mut out, i..end, Tok::Number);
-            i = end;
-            prev_word = None;
-            continue;
-        }
-        if is_ident_start(ch) {
-            let mut j = i;
-            while let Some(c2) = text[j..].chars().next().filter(|c| is_ident(*c)) {
-                j += c2.len_utf8();
-            }
-            let w = &text[i..j];
-            let next = text[j..].chars().next();
-            if s.py_strings
-                && w.len() <= 2
-                && w.chars().all(|c| "fFrRbBuU".contains(c))
-                && let Some(q) = next.filter(|q| s.quotes.contains(*q))
-            {
-                let end = string_end(text, j, q);
-                push(&mut out, i..end, Tok::String);
-                i = end;
-                prev_word = None;
-                continue;
-            }
-            let tok = if prev_word.is_some_and(|p| has(s.defs, p)) {
-                Some(Tok::Title)
-            } else if s.bang_macros && next == Some('!') {
-                j += 1;
-                Some(Tok::BuiltIn)
-            } else if has(s.keywords, w) {
-                Some(Tok::Keyword)
-            } else if has(s.literals, w) {
-                Some(Tok::Literal)
-            } else if has(s.types, w) {
-                Some(Tok::Type)
-            } else if has(s.builtins, w) {
-                Some(Tok::BuiltIn)
-            } else if s.caps_types && w.chars().next().is_some_and(|c| c.is_uppercase()) {
-                Some(Tok::Type)
-            } else {
-                None
-            };
-            if let Some(t) = tok {
-                push(&mut out, i..j, t);
-            }
-            prev_word = Some(w);
-            i = j;
-            continue;
-        }
-        if !ch.is_whitespace() {
-            prev_word = None;
-        }
-        i += ch.len_utf8();
-    }
-    out
-}
-
-fn markup(text: &str) -> Vec<Span> {
-    let mut out = vec![];
-    let mut i = 0;
-    while i < text.len() {
-        let rest = &text[i..];
-        if rest.starts_with("<!--") {
-            let end = rest.find("-->").map_or(text.len(), |k| i + k + 3);
-            push(&mut out, i..end, Tok::Comment);
-            i = end;
-            continue;
-        }
-        if rest.starts_with('<') {
-            let mut j = i + 1;
-            if text[j..].starts_with('/') || text[j..].starts_with('!') || text[j..].starts_with('?') {
-                j += 1;
-            }
-            let name_start = j;
-            while let Some(c2) = text[j..].chars().next().filter(|c| is_ident(*c) || *c == '-' || *c == ':' || *c == '.') {
-                j += c2.len_utf8();
-            }
-            push(&mut out, name_start..j, Tok::Tag);
-            // Attributes until the closing '>'.
-            while j < text.len() && !text[j..].starts_with('>') {
-                let c2 = text[j..].chars().next().unwrap();
-                if c2 == '"' || c2 == '\'' {
-                    let end = string_end(text, j, c2);
-                    push(&mut out, j..end, Tok::String);
-                    j = end;
-                } else if is_ident_start(c2) {
-                    let a = j;
-                    while let Some(c3) = text[j..].chars().next().filter(|c| is_ident(*c) || *c == '-' || *c == ':') {
-                        j += c3.len_utf8();
-                    }
-                    push(&mut out, a..j, Tok::Attr);
-                } else {
-                    j += c2.len_utf8();
-                }
-            }
-            i = j;
-            continue;
-        }
-        i += rest.chars().next().unwrap().len_utf8();
-    }
-    out
-}
-
-fn css(text: &str) -> Vec<Span> {
-    let mut out = vec![];
-    let mut i = 0;
-    let mut depth = 0;
-    while i < text.len() {
-        let rest = &text[i..];
-        let ch = rest.chars().next().unwrap();
-        if let Some(body) = rest.strip_prefix("/*") {
-            let end = body.find("*/").map_or(text.len(), |k| i + 2 + k + 2);
-            push(&mut out, i..end, Tok::Comment);
-            i = end;
-            continue;
-        }
-        if rest.starts_with("//") {
-            let end = rest.find('\n').map_or(text.len(), |k| i + k);
-            push(&mut out, i..end, Tok::Comment);
-            i = end;
-            continue;
-        }
-        match ch {
-            '{' => depth += 1,
-            '}' => depth -= 1,
-            '"' | '\'' => {
-                let end = string_end(text, i, ch);
-                push(&mut out, i..end, Tok::String);
-                i = end;
-                continue;
-            }
-            _ => {}
-        }
-        if ch.is_ascii_digit() || (ch == '#' && depth > 0) {
-            let mut j = i + 1;
-            while j < text.len() && (text.as_bytes()[j].is_ascii_alphanumeric() || text.as_bytes()[j] == b'.' || text.as_bytes()[j] == b'%') {
-                j += 1;
-            }
-            push(&mut out, i..j, Tok::Number);
-            i = j;
-            continue;
-        }
-        if is_ident_start(ch) || ch == '-' || ch == '.' || ch == '#' || ch == '@' || ch == '$' {
-            let mut j = i + ch.len_utf8();
-            while let Some(c2) = text[j..].chars().next().filter(|c| is_ident(*c) || *c == '-') {
-                j += c2.len_utf8();
-            }
-            let after = text[j..].trim_start_matches([' ', '\t']).chars().next();
-            let tok = if ch == '@' {
-                Tok::Keyword
-            } else if ch == '$' {
-                Tok::Type
-            } else if depth > 0 && after == Some(':') {
-                Tok::Attr
-            } else if depth > 0 && after == Some('(') {
-                // `url(…)` and friends colour like property names.
-                Tok::Attr
-            } else if depth == 0 {
-                match ch {
-                    '.' => Tok::Type,
-                    '#' => Tok::Title,
-                    _ => Tok::Tag,
-                }
-            } else {
-                i = j;
-                continue;
-            };
-            // The palette: property names in olive.
-            let tok = if tok == Tok::Attr { Tok::BuiltIn } else { tok };
-            push(&mut out, i..j, tok);
-            i = j;
-            continue;
-        }
-        i += ch.len_utf8();
-    }
-    out
-}
-
-fn diff(text: &str) -> Vec<Span> {
-    let mut out = vec![];
-    let mut at = 0;
-    for line in text.split('\n') {
-        let r = at..at + line.len();
-        if line.starts_with('+') {
-            push(&mut out, r, Tok::String);
-        } else if line.starts_with('-') {
-            push(&mut out, r, Tok::Tag);
-        } else if line.starts_with("@@") {
-            push(&mut out, r, Tok::Title);
-        }
-        at += line.len() + 1;
-    }
-    out
+    highlight_syntect(lang, text)
 }
 
 fn markdown(text: &str) -> Vec<Span> {
+    use fdl_core::markdown::MdHighlight;
+
+    let prev = VSCODE_PALETTE.with(|p| p.replace(true));
     let mut out = vec![];
-    let mut at = 0;
-    for line in text.split('\n') {
-        let r = at..at + line.len();
-        let t = line.trim_start();
-        if t.starts_with('#') {
-            push(&mut out, r, Tok::Tag);
-        } else if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("> ") {
-            let lead = line.len() - t.len();
-            push(&mut out, at + lead..at + lead + 1, Tok::Title);
+    for item in fdl_core::markdown::highlight_spans(text) {
+        match item {
+            MdHighlight::Token(r, tok) => {
+                if r.start < r.end {
+                    let (col, italic) = vscode_md_style(tok);
+                    out.push((r, col, italic));
+                }
+            }
+            MdHighlight::Html(r) => {
+                if r.start < r.end {
+                    for (sub, col, it) in highlight_syntect("HTML", &text[r.clone()]) {
+                        out.push((r.start + sub.start..r.start + sub.end, col, it));
+                    }
+                }
+            }
+            MdHighlight::CodeBlock { range, lang } => {
+                if range.start < range.end {
+                    let resolved = fdl_core::lang::resolve(&lang);
+                    let target = if resolved == fdl_core::lang::PLAIN { lang.as_str() } else { resolved };
+                    let sub_spans = if !target.eq_ignore_ascii_case("markdown") && !target.eq_ignore_ascii_case("md") {
+                        highlight_syntect(target, &text[range.clone()])
+                    } else {
+                        vec![]
+                    };
+                    if sub_spans.is_empty() {
+                        let (col, italic) = vscode_md_style(fdl_core::markdown::MdToken::InlineCode);
+                        out.push((range, col, italic));
+                    } else {
+                        for (sub, col, it) in sub_spans {
+                            out.push((range.start + sub.start..range.start + sub.end, col, it));
+                        }
+                    }
+                }
+            }
         }
-        at += line.len() + 1;
     }
+    VSCODE_PALETTE.with(|p| p.set(prev));
     out
 }
 
@@ -595,39 +453,62 @@ mod tests {
 
     #[test]
     fn rust() {
-        let k = kinds("Rust", "fn main() {\n    println!(\"hi\"); // x\n    let n: u8 = 3;\n}");
-        assert_eq!(
-            k,
-            vec![
-                ("fn".into(), 0xb2565c),
-                ("main".into(), 0x5f7e43),
-                ("println!".into(), 0x5f7e43),
-                ("\"hi\"".into(), 0x89713a),
-                ("// x".into(), 0x8d9096),
-                ("let".into(), 0xb2565c),
-                ("u8".into(), 0x3878b1),
-                ("3".into(), 0x9759b3),
-            ]
-        );
+        let k = kinds("Rust", "struct Foo;\nfn main() {\n    println!(\"hi\"); // x\n    let n: u8 = 3;\n}");
+        assert!(k.iter().any(|(s, c)| s == "struct" && *c == 0xb2565c), "{k:?}");
+        assert!(k.iter().any(|(s, c)| s == "Foo" && *c == 0x3878b1), "{k:?}");
+        assert!(k.iter().any(|(s, c)| s == "fn" && *c == 0xb2565c), "{k:?}");
+        assert!(k.iter().any(|(s, c)| s == "main" && *c == 0x5f7e43), "{k:?}");
+        assert!(k.iter().any(|(s, c)| s.starts_with("println") && *c == 0x5f7e43), "{k:?}");
+        assert!(k.iter().any(|(s, c)| s == "\"hi\"" && *c == 0x89713a), "{k:?}");
+        assert!(k.iter().any(|(s, c)| s == "// x" && *c == 0x8d9096), "{k:?}");
+        assert!(k.iter().any(|(s, c)| s == "let" && *c == 0xb2565c), "{k:?}");
+        assert!(k.iter().any(|(s, c)| s == "3" && *c == 0x9759b3), "{k:?}");
     }
 
     #[test]
     fn markup_tags() {
         let k = kinds("HTML", "<a href=\"x\">t</a>");
-        assert_eq!(k[0], ("a".into(), 0xb2565c));
-        assert_eq!(k[1], ("href".into(), 0x3878b1));
-        assert_eq!(k[2], ("\"x\"".into(), 0x89713a));
-        assert_eq!(k[3], ("a".into(), 0xb2565c));
+        assert!(k.iter().any(|(s, c)| s == "a" && *c == 0xb2565c), "{k:?}");
+        assert!(k.iter().any(|(s, c)| s == "href" && *c == 0x3878b1), "{k:?}");
+        assert!(k.iter().any(|(s, c)| s == "\"x\"" && *c == 0x89713a), "{k:?}");
     }
 
     #[test]
     fn python_strings() {
-        let k = kinds("Python", "x = f\"a{b}\"\n\"\"\"l1\nl2\"\"\"");
-        assert_eq!(k, vec![("f\"a{b}\"".into(), 0x89713a), ("\"\"\"l1\nl2\"\"\"".into(), 0x89713a)]);
+        let k = kinds("Python", "x = f\"a{b}\"\ny = \"\"\"l1\nl2\"\"\"\n\"\"\"doc\"\"\"");
+        assert!(k.iter().any(|(s, c)| s.contains("a") && *c == 0x89713a), "{k:?}");
+        assert!(k.iter().any(|(s, c)| s.contains("l1") && *c == 0x89713a), "{k:?}");
+        assert!(k.iter().any(|(s, c)| s.contains("l2") && *c == 0x89713a), "{k:?}");
+        assert!(k.iter().any(|(s, c)| s.contains("doc") && *c == 0x8d9096), "{k:?}");
+    }
+
+    #[test]
+    fn extra_languages_from_two_face() {
+        let ts = kinds("TypeScript", "interface User { id: number; }\n");
+        assert!(ts.iter().any(|(s, _)| s == "interface"), "{ts:?}");
+        assert!(ts.iter().any(|(s, _)| s == "number"), "{ts:?}");
+        let toml = kinds("TOML", "[package]\nname = \"quiet\"\n");
+        assert!(toml.iter().any(|(s, _)| s.contains("quiet")), "{toml:?}");
     }
 
     #[test]
     fn plain_is_uncoloured() {
         assert!(spans("Plain Text", "fn main() {}").is_empty());
+    }
+
+    #[test]
+    fn markdown_highlights_headings_tags_code_and_links() {
+        let src = "---\ntitle: Demo\n---\n# Title\n- See **bold**, `code` and [link](https://example.com)\n> [!NOTE]\n> quoted\n\n<img src=\"a.png\">\n\n```rust\nlet x = 1;\n```\n";
+        let k = kinds("Markdown", src);
+        assert!(k.iter().any(|(s, _)| s == "title"), "{k:?}");
+        assert!(k.iter().any(|(s, _)| s == "# Title"), "{k:?}");
+        assert!(k.iter().any(|(s, _)| s == "bold"), "{k:?}");
+        assert!(k.iter().any(|(s, _)| s == "`code`"), "{k:?}");
+        assert!(k.iter().any(|(s, _)| s == "https://example.com"), "{k:?}");
+        assert!(k.iter().any(|(s, _)| s == "[!NOTE]"), "{k:?}");
+        assert!(k.iter().any(|(s, _)| s == "img"), "{k:?}");
+        assert!(k.iter().any(|(s, _)| s == "src"), "{k:?}");
+        assert!(k.iter().any(|(s, _)| s == "let"), "{k:?}");
+        assert!(k.iter().any(|(s, _)| s == "1"), "{k:?}");
     }
 }

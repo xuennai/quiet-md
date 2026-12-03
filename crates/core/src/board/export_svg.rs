@@ -53,13 +53,7 @@ fn num(v: f64) -> String {
     js_number(if r == 0. { 0. } else { r })
 }
 
-fn esc(s: &str) -> String {
-    let mut o = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c { '&' => o.push_str("&amp;"), '<' => o.push_str("&lt;"), '>' => o.push_str("&gt;"), '"' => o.push_str("&quot;"), '\'' => o.push_str("&#39;"), _ => o.push(c) }
-    }
-    o
-}
+fn esc(s: &str) -> String { crate::clip_html::esc_svg(s) }
 
 /// Ids made safe for `url(#…)`.
 fn id_of(s: &str) -> String { s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect() }

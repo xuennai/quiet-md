@@ -597,16 +597,20 @@ impl Editor {
         if let Some(url) = self.link_ui.click.take()
             && self.core.sel.is_collapsed()
         {
-            // `#heading`: a heading of this page, reached like the outline does.
-            if url.starts_with('#') {
-                match crate::markdown::find_heading(&self.core.doc, &url) {
-                    Some(id) => self.go_to_heading(id, cx),
-                    None => self.toast(crate::settings::tr("找不到这个标题", "Heading not found"), cx),
-                }
-            } else if url.starts_with("quiet-wiki:") || crate::paste::relative_link(&url) && !url.starts_with("www.") {
-                cx.emit(super::view::EditorEvent::OpenRelative(url));
-            } else if !open(cx, &normalize(&url)) { self.toast_kind(ToastKind::Info, not_opened(), cx); }
+            self.follow_link(url, cx);
         }
+    }
+
+    pub(super) fn follow_link(&mut self, url: String, cx: &mut Context<Self>) {
+        // A fragment jumps to a heading on this page, like the outline does.
+        if url.starts_with('#') {
+            match crate::markdown::find_heading(&self.core.doc, &url) {
+                Some(id) => self.go_to_heading(id, cx),
+                None => self.toast(crate::settings::tr("找不到这个标题", "Heading not found"), cx),
+            }
+        } else if url.starts_with("quiet-wiki:") || crate::paste::relative_link(&url) && !url.starts_with("www.") {
+            cx.emit(super::view::EditorEvent::OpenRelative(url));
+        } else if !open(cx, &normalize(&url)) { self.toast_kind(ToastKind::Info, not_opened(), cx); }
     }
 
     /// Window rects of the link under the pointer (pointer cursor).

@@ -21,6 +21,14 @@ pub fn bind_keys(cx: &mut App) {
 impl Workspace {
     /// One step up (`Some(true)`), down (`Some(false)`) or back to the theme's size (`None`).
     pub fn zoom_text(&mut self, up: Option<bool>, cx: &mut Context<Self>) {
+        if let Some(sv) = &self.source_view {
+            sv.editor.update(cx, |e, cx| {
+                let next = match up { Some(true) => e.source_zoom * 1.1, Some(false) => e.source_zoom / 1.1, None => 1.0 };
+                e.set_source_zoom(next, cx);
+            });
+            cx.notify();
+            return;
+        }
         let body = themes::active().num("page.size");
         let pt = themes::doc_size_pt(&crate::settings::prefs().doc_size, body);
         let next = match up { Some(up) => themes::doc_zoom_step(pt, body, up), None => body };

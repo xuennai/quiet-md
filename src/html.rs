@@ -199,10 +199,15 @@ impl Writer<'_> {
                 out.push_str("</div></div>");
             }
             BlockKind::Divider => out.push_str("<hr>"),
-            BlockKind::Image { src, width, height, caption, crop, .. } => {
+            BlockKind::Image { src, width, height, caption, link, crop, .. } => {
                 let _ = write!(out, "<div class=\"img\"{align}>");
                 match data_uri(src) {
-                    Some(uri) => out.push_str(&image(&uri, *width, *height, *crop)),
+                    Some(uri) => {
+                        let img = image(&uri, *width, *height, *crop);
+                        if let Some(link) = link.as_ref().filter(|l| crate::paste::link_ok(l)) {
+                            let _ = write!(out, "<a href=\"{}\">{img}</a>", esc(link));
+                        } else { out.push_str(&img); }
+                    }
                     None => {
                         let _ = write!(out, "<div class=\"raw\">{}</div>", esc(crate::settings::tr("图片不可用", "Image unavailable")));
                     }
@@ -416,6 +421,10 @@ fn inline(t: &RichText) -> String {
         let mut x = match &m.inline {
             Some(Inline { kind: InlineKind::File(f), .. }) => s.chars().map(|_| esc(&f.name)).collect(),
             Some(Inline { kind: InlineKind::Footnote(id), .. }) => s.chars().map(|_| format!("<sup>{}</sup>", esc(id))).collect(),
+            Some(Inline { kind: InlineKind::Script { sup, text }, .. }) => {
+                let tag = if *sup { "sup" } else { "sub" };
+                s.chars().map(|_| format!("<{tag}>{}</{tag}>", esc(text))).collect()
+            }
             Some(obj) => match obj.equation() {
                 Some(src) => s.chars().map(|_| math(src)).collect(),
                 None => {
@@ -472,7 +481,7 @@ fn css(c: Hsla) -> String {
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;").replace('`', "&#96;")
+    fdl_core::clip_html::esc_html(s)
 }
 
 #[cfg(test)]

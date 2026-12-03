@@ -146,6 +146,7 @@ fn caption_label(id: BlockId, text: &str) -> RichTextElement {
         button_edit: None,
         scroll: None,
         fit_content: false,
+        base_offset: 0,
     }
 }
 
@@ -380,7 +381,7 @@ mod tests {
     #[test]
     fn captions_cover_tables_and_their_cells() {
         let image = Block::new(
-            BlockKind::Image { src_kind: "src".into(), src: "a.png".into(), width: None, height: None, caption: Some("图注".into()), crop: None },
+            BlockKind::Image { src_kind: "src".into(), src: "a.png".into(), width: None, height: None, caption: Some("图注".into()), link: None, crop: None },
             RichText::default(),
         );
         let mut cell = TableCell::empty();

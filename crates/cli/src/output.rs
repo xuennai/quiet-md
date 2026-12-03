@@ -158,6 +158,7 @@ pub fn text(op: &str, v: &Value) -> String {
             o += &format!("{} documents, {} issues\n", s(v, "documents"), issues.len());
             for i in issues { o += &format!("{:<14} {}  {}\n", s(i, "code"), s(i, "path"), s(i, "message")); }
         }
+        "path" => o += &format!("{}\n", s(v, if s(v, "print") == "relative" { "relative" } else { "file" })),
         "insert" => o += &format!("inserted {}\n", refs(&v["inserted"])),
         "replace" => o += &format!("replaced {} block(s) with {}\n", s(v, "replaced"), refs(&v["inserted"])),
         "remove" => o += &format!("removed {} block(s)\n", s(v, "removed")),

@@ -87,11 +87,16 @@ fn block(b: &Block, dir: &Path, out: &mut String) {
         }
         BlockKind::Divider => out.push_str("<hr>"),
         BlockKind::Bullet | BlockKind::Ordered { .. } | BlockKind::Todo { .. } => return write_blocks(std::slice::from_ref(b), dir, out),
-        BlockKind::Image { src, width, caption, .. } => {
+        BlockKind::Image { src, width, caption, link, .. } => {
             let Some(url) = image_url(src, dir) else { return };
             let w = width.map(|w| format!(" width=\"{}\"", w.round())).unwrap_or_default();
             let alt = caption.as_deref().filter(|c| !c.is_empty()).map(|c| format!(" alt=\"{}\"", esc(c))).unwrap_or_default();
-            let _ = write!(out, "<p{}><img src=\"{}\"{w}{alt}></p>", align(b), esc(&url));
+            let image = format!("<img src=\"{}\"{w}{alt}>", esc(&url));
+            let image = match link.as_deref().filter(|l| crate::paste::link_ok(l)) {
+                Some(l) => format!("<a href=\"{}\">{image}</a>", esc(l)),
+                None => image,
+            };
+            let _ = write!(out, "<p{}>{image}</p>", align(b));
         }
         BlockKind::Table(t) => table(t, dir, out),
         BlockKind::Grid | BlockKind::Column { .. } => write_blocks(&b.children, dir, out),
@@ -192,7 +197,11 @@ pub fn picture_only(blocks: &[Block], dir: &Path) -> Option<(Vec<u8>, &'static s
     Some((bytes, mime))
 }
 
-fn inline(t: &RichText) -> String {
+fn inline(t: &RichText) -> String { inline_with_links(t, false) }
+
+pub(crate) fn markdown_inline(t: &RichText) -> String { inline_with_links(t, true) }
+
+fn inline_with_links(t: &RichText, file: bool) -> String {
     let mut out = String::new();
     for (r, m) in t.spans() {
         let s = match &m.inline {
@@ -200,6 +209,11 @@ fn inline(t: &RichText) -> String {
                 InlineKind::Equation(src) => t.text[r].chars().map(|_| src.as_str()).collect::<String>(),
                 InlineKind::File(f) => t.text[r].chars().map(|_| f.name.as_str()).collect(),
                 InlineKind::Footnote(id) => { for _ in t.text[r].chars() { let _ = write!(out, "<sup>{}</sup>", esc(id)); } continue }
+                InlineKind::Script { sup, text } => {
+                    let tag = if *sup { "sup" } else { "sub" };
+                    for _ in t.text[r].chars() { let _ = write!(out, "<{tag}>{}</{tag}>", esc(text)); }
+                    continue
+                }
                 _ => {
                     let (text, link) = crate::docxml::raw_summary(&obj.xml);
                     match link.filter(|l| matches!(obj.kind, InlineKind::Button(_)) && crate::paste::link_ok(l)) {
@@ -222,7 +236,7 @@ fn inline(t: &RichText) -> String {
         if color.is_some() || bg.is_some() {
             x = format!("<span style=\"{}{}\">{x}</span>", color.unwrap_or_default(), bg.unwrap_or_default());
         }
-        if let Some(l) = m.link.as_ref().filter(|l| crate::paste::link_ok(l)) {
+        if let Some(l) = m.link.as_ref().filter(|l| crate::paste::link_ok(l) || file && crate::paste::relative_link(l)) {
             x = format!("<a href=\"{}\">{x}</a>", esc(l));
         }
         out.push_str(&x);
@@ -234,8 +248,32 @@ fn css(c: Rgba) -> String {
     if c.a >= 1. { format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b) } else { format!("rgba({},{},{},{})", c.r, c.g, c.b, c.a) }
 }
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+fn escape_chars(s: &str, single_quote: bool, backtick: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' if single_quote => out.push_str("&#39;"),
+            '`' if backtick => out.push_str("&#96;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn esc(s: &str) -> String {
+    escape_chars(s, false, false)
+}
+
+pub fn esc_svg(s: &str) -> String {
+    escape_chars(s, true, false)
+}
+
+pub fn esc_html(s: &str) -> String {
+    escape_chars(s, true, true)
 }
 
 /// A fragment as a whole UTF-8 page, as browsers put it in macOS's
@@ -325,7 +363,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("clip-pic-{}", std::process::id()));
         std::fs::create_dir_all(dir.join(".assets")).unwrap();
         std::fs::write(dir.join(".assets/a.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
-        let img = |src: &str| Block::new(BlockKind::Image { src_kind: "src".into(), src: src.into(), width: None, height: None, caption: None, crop: None }, Default::default());
+        let img = |src: &str| Block::new(BlockKind::Image { src_kind: "src".into(), src: src.into(), width: None, height: None, caption: None, link: None, crop: None }, Default::default());
         let (bytes, mime) = picture_only(&[img(".assets/a.png"), Block::text(""), img(".assets/a.png")], &dir).unwrap();
         assert_eq!((bytes.len(), mime), (12, "image/png"));
         assert!(picture_only(&[img(".assets/a.png"), Block::text("words")], &dir).is_none());

@@ -1639,4 +1639,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("复制一份进来，原文件夹保持原样", "Sao chép vào; thư mục gốc giữ nguyên"),
     ("无法完成更新", "Không thể hoàn tất cập nhật"),
     ("下载新版本", "Tải xuống"),
+    ("复制路径", "Sao chép đường dẫn"),
+    ("复制相对路径", "Sao chép đường dẫn tương đối"),
+    ("已复制路径", "Đã sao chép đường dẫn"),
+    ("已复制相对路径", "Đã sao chép đường dẫn tương đối"),
 ];

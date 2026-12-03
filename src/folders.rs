@@ -55,13 +55,7 @@ impl Workspace {
         };
         match made {
             Ok(id) => {
-                self.search_open = false;
-                self.doc_info = None;
-                self.entries.set(self.store.list());
-                self.sort();
-                self.reveal_in_tree(&id);
-                self.search.update(cx, |s, cx| s.set_text("", cx));
-                self.open(&id, window, cx);
+                self.open_created(&id, window, cx);
                 if let Some(ed) = &self.editor { { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); } }
             }
             Err(e) => self.status = crate::app::SaveStatus::Failed(crate::localized_format!("新建失败：{}", "Could not create document: {}", crate::settings::diagnostic(&e.to_string()))),
@@ -78,15 +72,7 @@ impl Workspace {
         if !self.save_before(cx, move |w, window, cx| w.create_board(p.clone(), window, cx)) { return; }
         let file_before = self.store.track_file_changes();
         match self.store.create_board_in(crate::settings::text("未命名画板"), &crate::whiteboard::Board::default(), parent.as_deref()) {
-            Ok(id) => {
-                self.search_open = false;
-                self.doc_info = None;
-                self.entries.set(self.store.list());
-                self.sort();
-                self.reveal_in_tree(&id);
-                self.search.update(cx, |s, cx| s.set_text("", cx));
-                self.open(&id, window, cx);
-            }
+            Ok(id) => self.open_created(&id, window, cx),
             Err(e) => self.status = crate::app::SaveStatus::Failed(crate::localized_format!("新建失败：{}", "Could not create document: {}", crate::settings::diagnostic(&e.to_string()))),
         }
         self.remember_files(file_before, tr("新建画板", "New board"));
@@ -100,19 +86,21 @@ impl Workspace {
         if !self.save_before(cx, move |w, window, cx| w.create_table(p.clone(), window, cx)) { return; }
         let file_before = self.store.track_file_changes();
         match self.store.create_table_in(crate::settings::text("未命名数据库"), &crate::table::blank_base(), parent.as_deref()) {
-            Ok(id) => {
-                self.search_open = false;
-                self.doc_info = None;
-                self.entries.set(self.store.list());
-                self.sort();
-                self.reveal_in_tree(&id);
-                self.search.update(cx, |s, cx| s.set_text("", cx));
-                self.open(&id, window, cx);
-            }
+            Ok(id) => self.open_created(&id, window, cx),
             Err(e) => self.status = crate::app::SaveStatus::Failed(crate::localized_format!("新建失败：{}", "Could not create document: {}", crate::settings::diagnostic(&e.to_string()))),
         }
         self.remember_files(file_before, tr("新建数据库", "New database"));
         cx.notify();
+    }
+
+    fn open_created(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = false;
+        self.doc_info = None;
+        self.entries.set(self.store.list());
+        self.sort();
+        self.reveal_in_tree(id);
+        self.search.update(cx, |s, cx| s.set_text("", cx));
+        self.open(id, window, cx);
     }
 
     /// The 快捷新建 type for a document made under `parent`: Markdown in a
@@ -416,6 +404,7 @@ impl Workspace {
             .child(row("fr-copy", "copy", tr("创建副本", "Duplicate")).on_click(cx.listener(move |w, _, window, cx| w.duplicate_doc(&dup, window, cx))))
             .child(row("fr-move", "folder-input", tr("移动到", "Move to")).on_click(cx.listener(move |w, _, window, cx| w.open_move(vec![mv.clone()], window, cx))))
             .when_some(self.store.folder_dir(Some(&m.id)), |d, dir| d.child(row("fr-reveal", "folder", crate::local_folders::show_in_files()).on_click(cx.listener(move |w, _, _, cx| { w.row_menu = None; cx.reveal_path(&dir); cx.notify(); }))))
+            .children(crate::copy_path::items(&m.id, true, cx))
             .child(row("fr-delete", "bin", tr("删除", "Delete")).on_click(cx.listener(move |w, _, _, cx| w.ask_delete(&del, cx))))))
             .with_priority(2).into_any_element()]
     }

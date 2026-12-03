@@ -590,6 +590,7 @@ mod board {
         assert_eq!(url, "data:image/png;base64,aGkgdGhlcmU=");
         assert_eq!(data_url_to_bytes(&url), Some((mime::PNG.to_string(), b"hi there".to_vec())));
         assert_eq!(data_url_to_bytes("data:image/svg+xml,%3Csvg%3E"), Some((mime::SVG.to_string(), b"<svg>".to_vec())));
+        assert_eq!(data_url_to_bytes("data:application/octet-stream,%FF+%zz%"), Some(("application/octet-stream".into(), b"\xff+%zz%".to_vec())));
         assert_eq!(get_mime_type("a.excalidraw"), mime::JSON);
         assert_eq!(get_mime_type("a.jpeg"), mime::JPG);
         assert_eq!(sniff_image_mime_type(&[137, 80, 78, 71, 13, 10, 26, 10, 0]), Some(mime::PNG));
@@ -652,6 +653,7 @@ mod board {
             assert_eq!(decode(&d).unwrap(), "héllo ✓");
         }
         let png = encode_png_metadata(&tiny_png(), SCENE).unwrap();
+        assert!(png.ends_with(b"IEND\xae\x42\x60\x82"));
         assert_eq!(png_chunks(&png).unwrap().iter().map(|c| c.0).collect::<Vec<_>>(), [*b"IHDR", *b"IDAT", *b"tEXt", *b"IEND"]);
         assert_eq!(decode_png_metadata(&png).unwrap(), SCENE);
         assert_eq!(decode_png_metadata(&tiny_png()), Err(SceneDataError::NoScene));

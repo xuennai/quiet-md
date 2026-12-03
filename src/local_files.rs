@@ -74,9 +74,13 @@ impl Workspace {
         // Opened unseen for these files (#523): with nothing but files from outside the library it
         // closes once theirs is up; anything it should show (a library page, a folder, an import, a
         // failure's message) brings it into view.
-        let unseen = std::mem::take(&mut self.for_files);
+        let unseen = self.for_files;
         let close = (unseen && outside && !failed && dirs.is_empty() && other.is_empty()).then(|| window.window_handle());
-        if unseen && close.is_none() && !crate::devtools::scripted() { window.activate_window(); }
+        if close.is_none() { self.for_files = false; }
+        if unseen && close.is_none() && !crate::devtools::scripted() {
+            if self.start_maximized { self.expect_maximized(true); }
+            window.activate_window();
+        }
         if let Some(id) = last {
             if outside {
                 // This window is being updated: the others are looked through once it is done.
@@ -84,7 +88,7 @@ impl Workspace {
                 cx.defer(move |cx| {
                     // The unseen window may show this page itself (the last one read, reopened):
                     // it is going, so the page gets a window of its own regardless.
-                    if close.is_some() { crate::quick_note::open_document(Some(id), opener, cx) } else { crate::quick_note::show_document(id, opener, cx) }
+                    if close.is_some() { crate::quick_note::open_local_file(id, opener, cx) } else { crate::quick_note::show_local_file(id, opener, cx) }
                     if let Some(h) = close { let _ = h.update(cx, |_, window, _| window.remove_window()); }
                 });
             } else { self.open(&id, window, cx); }
@@ -101,7 +105,7 @@ impl Workspace {
                 self.sort();
                 // This window is being updated: the others are looked through once it is done.
                 let opener = self.opener(window);
-                cx.defer(move |cx| crate::quick_note::show_document(id, opener, cx));
+                cx.defer(move |cx| crate::quick_note::show_local_file(id, opener, cx));
             }
             Err(e) => self.show_toast_with(crate::design::Toast::new(ToastKind::Error, tr("打开文件失败", "Opening the file failed")).description(crate::settings::diagnostic(&e.to_string())), cx),
         }

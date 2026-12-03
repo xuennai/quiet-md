@@ -6,17 +6,28 @@ use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
 pub fn html_to_blocks(html: &str) -> Vec<Block> {
-    let Ok(dom) = html5ever::parse_document(RcDom::default(), Default::default()).from_utf8().read_from(&mut html.as_bytes()) else {
-        return vec![];
-    };
-    let root = find(&dom.document, "body").unwrap_or_else(|| dom.document.clone());
+    read_html(html, Off::default())
+}
+
+fn read_html(html: &str, off: Off) -> Vec<Block> {
+    read_html_with_seq(html, off, std::rc::Rc::new(std::cell::Cell::new(0)))
+}
+
+fn read_html_with_seq(html: &str, off: Off, row_seq: std::rc::Rc<std::cell::Cell<u64>>) -> Vec<Block> {
+    let Some((dom, body)) = html_document_and_body(html) else { return vec![] };
     let mut out = vec![];
-    container(&root, &Ctx::default(), &mut out);
+    container(&body, &Ctx { file: off.file, alt: off.alt, row_seq, ..Ctx::default() }, &mut out);
     // Markdown typed into another app's rich text still converts (inline).
-    if !has_class(&dom.document, "lark-doc") {
+    if !off.file && !has_class(&dom.document, "lark-doc") {
         reparse_markdown(&mut out);
     }
     out
+}
+
+pub(crate) fn html_document_and_body(html: &str) -> Option<(RcDom, Handle)> {
+    let dom = html5ever::parse_document(RcDom::default(), Default::default()).from_utf8().read_from(&mut html.as_bytes()).ok()?;
+    let body = find(&dom.document, "body").unwrap_or_else(|| dom.document.clone());
+    Some((dom, body))
 }
 
 fn has_class(n: &Handle, class: &str) -> bool {
@@ -88,7 +99,7 @@ fn reparse_markdown(blocks: &mut [Block]) {
 
 /// Content that never becomes document text.
 const SKIP: &[&str] = &[
-    "head", "title", "meta", "link", "style", "script", "noscript", "template", "iframe", "object", "embed", "video", "audio",
+    "head", "title", "meta", "link", "style", "script", "noscript", "template", "object", "embed", "video", "audio",
     "canvas", "svg", "math", "button", "select", "option", "textarea", "input", "map", "area", "source", "track",
 ];
 
@@ -103,6 +114,17 @@ const BLOCK: &[&str] = &[
 struct Ctx {
     marks: Marks,
     align: Option<Align>,
+    file: bool,
+    alt: bool,
+    row_seq: std::rc::Rc<std::cell::Cell<u64>>,
+}
+
+impl Ctx {
+    fn next_row(&self) -> u64 {
+        let n = self.row_seq.get() + 1;
+        self.row_seq.set(n);
+        n
+    }
 }
 
 fn tag(n: &Handle) -> Option<String> {
@@ -168,6 +190,7 @@ fn word_marker(n: &Handle) -> Option<String> {
 }
 
 fn align_of(n: &Handle, st: &[(String, String)]) -> Option<Align> {
+    if tag(n).as_deref() == Some("center") { return Some(Align::Center); }
     let v = st.iter().find(|(k, _)| k == "text-align").map(|(_, v)| v.clone()).or_else(|| attr(n, "align"))?;
     match v.trim().to_ascii_lowercase().as_str() {
         "center" | "-webkit-center" => Some(Align::Center),
@@ -188,7 +211,7 @@ fn inline_ctx(n: &Handle, t: &str, st: &[(String, String)], ctx: &Ctx) -> Ctx {
         "s" | "strike" | "del" => m.strike = true,
         "code" | "kbd" | "samp" | "tt" => m.code = true,
         "a" => {
-            if let Some(h) = attr(n, "href").map(|h| h.trim().to_string()).filter(|h| link_ok(h)) {
+            if let Some(h) = attr(n, "href").map(|h| h.trim().to_string()).filter(|h| link_ok(h) || ctx.file && (relative_link(h) || h.starts_with("quiet-wiki:"))) {
                 m.link = Some(h);
             }
         }
@@ -225,24 +248,11 @@ fn inline_ctx(n: &Handle, t: &str, st: &[(String, String)], ctx: &Ctx) -> Ctx {
     c
 }
 
-/// `#rgb`, `#rrggbb`, `rgb(…)` / `rgba(…)` → (r, g, b, alpha).
+/// `#rgb`, `#rrggbb`, `rgb(…)` / `rgba(…)`, CSS named colors → (r, g, b, alpha).
 fn parse_color(v: &str) -> Option<(u8, u8, u8, f32)> {
     let v = v.trim().trim_end_matches("!important").trim();
-    if let Some(h) = v.strip_prefix('#') {
-        let x = |s: &str| u8::from_str_radix(s, 16).ok();
-        return match h.len() {
-            3 => {
-                let d: Vec<u8> = h.chars().map(|c| x(&c.to_string()).map(|n| n * 17)).collect::<Option<_>>()?;
-                Some((d[0], d[1], d[2], 1.))
-            }
-            6 => Some((x(&h[0..2])?, x(&h[2..4])?, x(&h[4..6])?, 1.)),
-            _ => None,
-        };
-    }
-    let inner = v.strip_prefix("rgba(").or_else(|| v.strip_prefix("rgb("))?.strip_suffix(')')?;
-    let parts: Vec<&str> = inner.split([',', ' ', '/']).filter(|p| !p.is_empty()).collect();
-    let n = |i: usize| parts.get(i)?.trim().parse::<f32>().ok();
-    Some((n(0)? as u8, n(1)? as u8, n(2)? as u8, parts.get(3).map_or(Some(1.), |_| n(3))?))
+    let c = crate::board::color::parse_color(v)?;
+    Some((c.r, c.g, c.b, c.a as f32 / 255.))
 }
 
 fn same(a: (u8, u8, u8, f32), b: (u8, u8, u8, f32)) -> bool {
@@ -301,22 +311,50 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                 bctx.align = Some(a);
             }
             match t.as_str() {
+                "span" if ctx.file && let Some(source) = attr(n, "data-quiet-math") => {
+                    let mut marks = ctx.marks.clone();
+                    marks.inline = Some(crate::docxml::to_inline(InlineKind::Equation(markdown_equation_source(&source))));
+                    para.push(crate::editor::core::EQUATION, marks);
+                }
+                "span" if ctx.file && let Some(id) = attr(n, "data-quiet-footnote") => {
+                    let mut marks = ctx.marks.clone();
+                    marks.inline = Some(crate::docxml::to_inline(InlineKind::Footnote(id)));
+                    para.push(crate::editor::core::EQUATION, marks);
+                }
                 "br" => {
                     trim_end_spaces(para);
                     para.push("\n", ctx.marks.clone());
                 }
-                // Superscript / subscript text is wrapped in parentheses.
+                // Superscript / subscript: inline Script object drawn smaller and vertically offset.
                 "sup" | "sub" => {
-                    let c = inline_ctx(n, &t, &st, ctx);
-                    para.push("(", c.marks.clone());
-                    for ch in n.children.borrow().iter() {
-                        node(ch, &c, out, para);
+                    let mut text = String::new();
+                    raw_text(n, &mut text);
+                    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !collapsed.is_empty() {
+                        let mut marks = ctx.marks.clone();
+                        marks.inline = Some(crate::docxml::to_inline(InlineKind::Script { sup: t == "sup", text: collapsed }));
+                        para.push(crate::editor::core::EQUATION, marks);
                     }
-                    para.push(")", c.marks.clone());
                 }
                 "img" => {
                     flush(para, ctx, out);
-                    out.extend(image(n));
+                    out.extend(image(n, &bctx));
+                }
+                "picture" => {
+                    flush(para, ctx, out);
+                    let dark = picture_dark_src(n, &bctx);
+                    let before = out.len();
+                    for ch in n.children.borrow().iter() {
+                        node(ch, &bctx, out, para);
+                    }
+                    flush(para, &bctx, out);
+                    if let Some(dark) = dark {
+                        for b in &mut out[before..] {
+                            if matches!(b.kind, BlockKind::Image { .. }) && b.dark_src.is_none() {
+                                b.dark_src = Some(dark.clone());
+                            }
+                        }
+                    }
                 }
                 "hr" => {
                     flush(para, ctx, out);
@@ -344,6 +382,26 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                 "ul" | "ol" | "menu" => {
                     flush(para, ctx, out);
                     list(n, &bctx, out, t == "ol");
+                }
+                "dl" => {
+                    flush(para, ctx, out);
+                    definition_list(n, &bctx, out);
+                }
+                "details" => {
+                    flush(para, ctx, out);
+                    html_details(n, &bctx, out);
+                }
+                "iframe" => {
+                    flush(para, ctx, out);
+                    if let Some(b) = iframe_card(n) {
+                        out.push(b);
+                    }
+                }
+                "dt" => {
+                    flush(para, ctx, out);
+                    let mut dt_ctx = bctx.clone();
+                    dt_ctx.marks.bold = true;
+                    container(n, &dt_ctx, out);
                 }
                 "li" => {
                     flush(para, ctx, out);
@@ -405,6 +463,20 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                     flush(para, ctx, out);
                     let before = out.len();
                     container(n, &bctx, out);
+                    // Inline badge/button strips (`<p><img ...><img ...></p>`) use `alt`
+                    // as accessibility text, not as visible captions under each badge,
+                    // and lay out horizontally in a single wrapping row.
+                    if out[before..].len() >= 2
+                        && out[before..].iter().all(|b| matches!(b.kind, BlockKind::Image { .. }) && b.inline_row.is_none())
+                    {
+                        let group = ctx.next_row();
+                        for b in &mut out[before..] {
+                            if let BlockKind::Image { caption, .. } = &mut b.kind {
+                                *caption = None;
+                            }
+                            b.inline_row = Some(group);
+                        }
+                    }
                     // Big text (a styled title) reads as a heading 1.
                     if font_px(&st).is_some_and(|px| px >= 20.) {
                         for b in &mut out[before..] {
@@ -470,8 +542,14 @@ fn flush(para: &mut RichText, ctx: &Ctx, out: &mut Vec<Block>) {
     if end <= start {
         return;
     }
-    // A `<br>` starts a new block.
     let t = t.slice(start..end);
+    if ctx.file {
+        let mut b = Block::new(BlockKind::Text, t);
+        b.align = ctx.align.unwrap_or_default();
+        out.push(b);
+        return;
+    }
+    // A `<br>` starts a new block on HTML clipboard import.
     let mut at = 0;
     for line in t.text.split('\n') {
         let mut b = Block::new(BlockKind::Text, t.slice(at..at + line.len()));
@@ -479,6 +557,121 @@ fn flush(para: &mut RichText, ctx: &Ctx, out: &mut Vec<Block>) {
         out.push(b);
         at += line.len() + 1;
     }
+}
+
+/// HTML `<dl>` (also produced from Markdown definition lists): each `<dt>` is a bold term
+/// block and each following `<dd>` nests as indented children under that term.
+fn definition_list(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>) {
+    fn walk(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, term: &mut Option<usize>) {
+        for ch in n.children.borrow().iter() {
+            let Some(t) = tag(ch) else { continue };
+            let st = style(ch);
+            if SKIP.contains(&t.as_str()) || hidden(&st) { continue; }
+            let mut bctx = ctx.clone();
+            if let Some(a) = align_of(ch, &st) { bctx.align = Some(a); }
+            match t.as_str() {
+                "div" => walk(ch, &bctx, out, term),
+                "dt" => {
+                    let mut dt_ctx = bctx;
+                    dt_ctx.marks.bold = true;
+                    let before = out.len();
+                    container(ch, &dt_ctx, out);
+                    if out.len() > before {
+                        *term = (before..out.len()).rev().find(|&i| out[i].kind.nests());
+                    }
+                }
+                "dd" => {
+                    let mut kids = vec![];
+                    container(ch, &bctx, &mut kids);
+                    if let Some(ti) = *term {
+                        out[ti].children.extend(kids);
+                    } else {
+                        out.extend(kids);
+                    }
+                }
+                _ => {
+                    let before = out.len();
+                    let mut para = RichText::default();
+                    node(ch, &bctx, out, &mut para);
+                    flush(&mut para, &bctx, out);
+                    if out.len() > before { *term = None; }
+                }
+            }
+        }
+    }
+    let mut term = None;
+    walk(n, ctx, out, &mut term);
+}
+
+/// Build a foldable `<details>` block: `<summary>` as text header (`folded = !open`)
+/// with the body blocks nested underneath.
+fn details_block(is_open: bool, summary: Option<RichText>, kids: Vec<Block>) -> Block {
+    let mut b = Block::new(BlockKind::Text, summary.unwrap_or_else(|| RichText::plain("Details"))).with_children(kids);
+    b.folded = !is_open && !b.children.is_empty();
+    b
+}
+
+/// HTML `<details>`: `<summary>` becomes a foldable text block (`folded = !open`) and the rest
+/// of its children nest underneath.
+fn html_details(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>) {
+    let is_open = attr(n, "open").is_some();
+    let mut summary = None;
+    let mut kids = vec![];
+    let mut para = RichText::default();
+    for ch in n.children.borrow().iter() {
+        if summary.is_none() && tag(ch).as_deref() == Some("summary") {
+            let mut sum_blocks = vec![];
+            container(ch, ctx, &mut sum_blocks);
+            if let Some(first) = sum_blocks.into_iter().find(|b| !b.text.is_empty()) {
+                summary = Some(first.text);
+            }
+            continue;
+        }
+        node(ch, ctx, &mut kids, &mut para);
+    }
+    flush(&mut para, ctx, &mut kids);
+    out.push(details_block(is_open, summary, kids));
+}
+
+/// Embedded `<iframe>`: rendered as a clickable card with title and external link
+/// (YouTube `/embed/<id>` URLs normalize to `watch?v=<id>` so opening in browser plays cleanly).
+fn iframe_card(n: &Handle) -> Option<Block> {
+    let raw = attr(n, "src")?.trim().to_string();
+    if !link_ok(&raw) { return None; }
+    let url = youtube_watch_url(&raw).unwrap_or(raw);
+    let title = attr(n, "title")
+        .or_else(|| attr(n, "aria-label"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| url.clone());
+    let is_video = url.contains("youtube.com") || url.contains("youtu.be") || url.contains("vimeo.com") || url.contains("bilibili.com");
+    let emoji = if is_video { "🎬" } else { "🌐" };
+    let mut head = RichText::default();
+    head.push(&title, Marks { bold: true, link: Some(url.clone()), ..Marks::default() });
+    let mut link_line = RichText::default();
+    link_line.push(&url, Marks { link: Some(url.clone()), ..Marks::default() });
+    let kids = if title == link_line.text {
+        vec![Block::new(BlockKind::Text, head)]
+    } else {
+        vec![Block::new(BlockKind::Text, head), Block::new(BlockKind::Text, link_line)]
+    };
+    let kind = BlockKind::Callout {
+        emoji: emoji.into(),
+        bg: Some(ColorName("light-gray".into())),
+        border: Some(ColorName("gray".into())),
+        text_color: None,
+        md: None,
+    };
+    Some(Block::new(kind, RichText::default()).with_children(kids))
+}
+
+fn youtube_watch_url(src: &str) -> Option<String> {
+    let lower = src.to_ascii_lowercase();
+    let pos = lower.find("youtube.com/embed/").or_else(|| lower.find("youtube-nocookie.com/embed/"))?;
+    let id_pos = pos + lower[pos..].find("/embed/")? + "/embed/".len();
+    let id = src[id_pos..].split(['?', '&', '#', '/']).next()?.trim();
+    if id.is_empty() { return None; }
+    Some(format!("https://www.youtube.com/watch?v={id}"))
 }
 
 fn list(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, ordered: bool) {
@@ -623,48 +816,62 @@ fn code_lang(pre: &Handle) -> Option<String> {
     None
 }
 
-fn image(n: &Handle) -> Option<Block> {
-    let src = attr(n, "src")?.trim().to_string();
+fn normalize_image_src(raw: &str, file: bool) -> Option<String> {
+    let src = raw.trim().to_string();
+    if src.is_empty() {
+        return None;
+    }
     let l = src.to_ascii_lowercase();
-    let src = if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("data:image/") {
-        src
+    if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("data:image/")
+        || file && (!src.contains(':') || src.starts_with("file://"))
+    {
+        Some(src)
     } else {
         let p = src.strip_prefix("file://")?;
-        percent_decode(p)
-    };
-    let mut b = Block::new(
-        BlockKind::Image { src_kind: "src".into(), src, width: None, height: None, caption: None, crop: None },
-        RichText::default(),
-    );
-    b.align = Align::Center;
-    Some(b)
+        Some(percent_encoding::percent_decode_str(p).decode_utf8_lossy().into_owned())
+    }
 }
 
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && s.is_char_boundary(i + 3)
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
-        {
-            out.push(v);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
+fn picture_dark_src(picture: &Handle, ctx: &Ctx) -> Option<String> {
+    for ch in picture.children.borrow().iter() {
+        if tag(ch).as_deref() != Some("source") {
+            continue;
+        }
+        let media = attr(ch, "media").unwrap_or_default().to_ascii_lowercase();
+        if !media.contains("prefers-color-scheme") || !media.contains("dark") {
+            continue;
+        }
+        let Some(srcset) = attr(ch, "srcset") else {
+            continue;
+        };
+        let Some(candidate) = srcset.split(',').next().and_then(|s| s.split_whitespace().next()) else {
+            continue;
+        };
+        if let Some(src) = normalize_image_src(candidate, ctx.file) {
+            return Some(src);
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    None
+}
+
+fn image(n: &Handle, ctx: &Ctx) -> Option<Block> {
+    let src = normalize_image_src(&attr(n, "src")?, ctx.file)?;
+    let width = ctx.file.then(|| width_px(n)).flatten();
+    let height = ctx.file.then(|| attr(n, "height")?.trim().trim_end_matches("px").parse::<f32>().ok().filter(|h| h.is_finite() && *h > 0.)).flatten();
+    let caption = if ctx.alt { attr(n, "alt").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) } else { None };
+    let mut b = Block::new(
+        BlockKind::Image { src_kind: "src".into(), src, width, height, caption, link: ctx.marks.link.clone(), crop: None },
+        RichText::default(),
+    );
+    b.align = ctx.align.unwrap_or(Align::Center);
+    Some(b)
 }
 
 fn width_px(n: &Handle) -> Option<f32> {
     let st = style(n);
     let v = st.iter().find(|(k, _)| k == "width").map(|(_, v)| v.clone()).or_else(|| attr(n, "width"))?;
     let v = v.trim();
-    v.strip_suffix("px").unwrap_or(v).trim().parse::<f32>().ok().filter(|w| *w > 0.)
+    v.strip_suffix("px").unwrap_or(v).trim().parse::<f32>().ok().filter(|w| w.is_finite() && *w > 0.)
 }
 
 /// Column widths from `<col>`s, else the first row's single-column cells.
@@ -789,8 +996,8 @@ fn table(n: &Handle, ctx: &Ctx) -> Option<Block> {
 /// Parses Markdown into blocks with the same rules as the live shortcuts plus
 /// fences, nesting by indentation, pipe tables, images and links.
 pub fn markdown_to_blocks(text: &str, off: Off) -> Vec<Block> {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
+    let text = normalize_markdown_lines(text);
+    let lines = markdown_lines(&text);
     let _file = FileRules::set(off.file);
     md_blocks(&lines, off, None)
 }
@@ -808,8 +1015,8 @@ impl Drop for FileRules { fn drop(&mut self) { FILE.with(|f| f.set(self.0)) } }
 /// `markdown_to_blocks`, and the lines (`[start, end)` of `text` split at
 /// `\n`, CRs removed) each top-level block was read from.
 pub fn markdown_to_blocks_with_lines(text: &str, off: Off) -> (Vec<Block>, Vec<(usize, usize)>) {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
+    let text = normalize_markdown_lines(text);
+    let lines = markdown_lines(&text);
     let mut spans = vec![];
     let _file = FileRules::set(off.file);
     let blocks = md_blocks(&lines, off, Some(&mut spans));
@@ -819,8 +1026,8 @@ pub fn markdown_to_blocks_with_lines(text: &str, off: Off) -> (Vec<Block>, Vec<(
 /// Inline rules only (pasting into a non-empty block): one block per line,
 /// except a display equation, which becomes its own block.
 pub fn markdown_inline_lines(text: &str) -> Vec<Block> {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
+    let text = normalize_markdown_lines(text);
+    let lines = markdown_lines(&text);
     let mut out = vec![];
     let mut i = 0;
     while i < lines.len() {
@@ -838,19 +1045,27 @@ pub fn markdown_inline_lines(text: &str) -> Vec<Block> {
     out
 }
 
+fn normalize_markdown_lines(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n").into() } else { text.into() }
+}
+
+fn markdown_lines(text: &str) -> Vec<&str> {
+    text.trim_end_matches('\n').split('\n').collect()
+}
+
 pub fn has_math(text: &str) -> bool {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
+    let text = normalize_markdown_lines(text);
+    let lines = markdown_lines(&text);
     let mut in_fence = None;
     for (i, line) in lines.iter().enumerate() {
-        if let Some((open, n, _)) = in_fence {
-            if let Some((close, n2, rest)) = fence(line) && close == open && n2 >= n && rest.is_empty() {
+        if let Some((open, n)) = in_fence {
+            if closes_fence(line, open, n) {
                 in_fence = None;
             }
             continue;
         }
         if let Some((open, n, _)) = fence(line) {
-            in_fence = Some((open, n, ""));
+            in_fence = Some((open, n));
             continue;
         }
         let math = (line.trim_start().starts_with("$$") && display_math(&lines[i..]).is_some())
@@ -884,12 +1099,111 @@ pub struct Off {
     pub ordered: bool,
     pub todo: bool,
     pub quote: bool,
+    pub quote_depth: u8,
     pub code_divider: bool,
     /// Importing a whole file: blank lines only separate blocks, and a line
     /// holding just `![alt](src)` is an image.
     pub file: bool,
     /// A Markdown file edited as itself: an image keeps its alt text (as its caption).
     pub alt: bool,
+}
+
+/// Opening `<details ...>` tag: returns `(is_open, remainder_after_open_tag)` if `line` opens one.
+fn details_open_tag(line: &str) -> Option<(bool, &str)> {
+    let t = line.trim_start();
+    if !t.as_bytes().get(..8).is_some_and(|b| b.eq_ignore_ascii_case(b"<details")) { return None; }
+    let next = *t.as_bytes().get(8)?;
+    if next != b'>' && !next.is_ascii_whitespace() && next != b'/' { return None; }
+    let close = t.find('>')?;
+    let attrs = &t[8..close];
+    let is_open = attrs.split(|c: char| c.is_ascii_whitespace() || c == '=').any(|w| w.eq_ignore_ascii_case("open"));
+    Some((is_open, &t[close + 1..]))
+}
+
+fn contains_ci(haystack: &str, needle: &str) -> Option<usize> {
+    haystack.to_ascii_lowercase().find(needle)
+}
+
+/// Multi-line `<details>…</details>` block (may contain blank lines and Markdown inside):
+/// becomes a foldable text block with `<summary>` as header (`folded = !open`) and inner
+/// content parsed as Markdown/HTML children.
+fn parse_details(lines: &[&str], off: Off) -> Option<(Block, usize)> {
+    let (is_open, first_rest) = details_open_tag(lines.first()?)?;
+    let mut depth = 1usize;
+    let mut end = None;
+    let mut last_before = "";
+    if let Some(pos) = contains_ci(first_rest, "</details>") {
+        end = Some(0);
+        last_before = &first_rest[..pos];
+    } else {
+        for (idx, line) in lines.iter().enumerate().skip(1) {
+            if details_open_tag(line).is_some() { depth += 1; }
+            if let Some(pos) = contains_ci(line, "</details>") {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(idx);
+                    last_before = &line[..pos];
+                    break;
+                }
+            }
+        }
+    }
+    let end = end?;
+    let mut inner: Vec<&str> = vec![];
+    if end == 0 {
+        if !last_before.trim().is_empty() { inner.push(last_before); }
+    } else {
+        if !first_rest.trim().is_empty() { inner.push(first_rest); }
+        inner.extend_from_slice(&lines[1..end]);
+        if !last_before.trim().is_empty() { inner.push(last_before); }
+    }
+    let mut summary = None;
+    let mut body_start = 0usize;
+    while body_start < inner.len() && inner[body_start].trim().is_empty() { body_start += 1; }
+    let mut body_lines: Vec<&str> = inner[body_start..].to_vec();
+    if let Some(&first) = body_lines.first()
+        && let Some(s_pos) = contains_ci(first, "<summary")
+        && let Some(gt_rel) = first[s_pos..].find('>')
+    {
+        let after_open = &first[s_pos + gt_rel + 1..];
+        let mut sum_html = String::new();
+        let mut consumed = 0usize;
+        if let Some(e_pos) = contains_ci(after_open, "</summary>") {
+            sum_html.push_str(&after_open[..e_pos]);
+            let rest = &after_open[e_pos + 10..];
+            consumed = 1;
+            body_lines.remove(0);
+            if !rest.trim().is_empty() { body_lines.insert(0, rest); }
+        } else {
+            sum_html.push_str(after_open);
+            let mut tail: Option<&str> = None;
+            for (k, &line) in body_lines.iter().enumerate().skip(1) {
+                sum_html.push('\n');
+                if let Some(e_pos) = contains_ci(line, "</summary>") {
+                    sum_html.push_str(&line[..e_pos]);
+                    tail = Some(&line[e_pos + 10..]);
+                    consumed = k + 1;
+                    break;
+                }
+                sum_html.push_str(line);
+            }
+            if consumed > 0 {
+                body_lines.drain(..consumed);
+                if let Some(rest) = tail.filter(|r| !r.trim().is_empty()) {
+                    body_lines.insert(0, rest);
+                }
+            }
+        }
+        if consumed > 0 {
+            summary = read_html(&sum_html, off).into_iter().find(|b| !b.text.is_empty()).map(|b| b.text);
+        }
+    }
+    while body_lines.first().is_some_and(|l| l.trim().is_empty()) { body_lines.remove(0); }
+    while body_lines.last().is_some_and(|l| l.trim().is_empty()) { body_lines.pop(); }
+    let min_ind = body_lines.iter().filter(|l| !l.trim().is_empty()).map(|l| indent_of(l)).min().unwrap_or(0);
+    let dedented: Vec<&str> = body_lines.iter().map(|l| dedent(l, min_ind)).collect();
+    let kids = if dedented.is_empty() { vec![] } else { md_blocks(&dedented, off, None) };
+    Some((details_block(is_open, summary, kids), end + 1))
 }
 
 fn indent_of(line: &str) -> usize {
@@ -976,6 +1290,10 @@ fn fence(line: &str) -> Option<(char, usize, &str)> {
     (n >= 3).then(|| (c, n, t[n..].trim()))
 }
 
+fn closes_fence(line: &str, marker: char, width: usize) -> bool {
+    fence(line).is_some_and(|(c, n, rest)| c == marker && n >= width && rest.is_empty())
+}
+
 fn display_math(lines: &[&str]) -> Option<(Block, usize)> {
     let first = lines.first()?.trim();
     if !first.starts_with("$$") {
@@ -1019,15 +1337,40 @@ fn todo_prefix(s: &str) -> Option<(bool, &str)> {
 
 fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)>>) -> Vec<Block> {
     let mut out: Vec<Block> = vec![];
+    let needs_parser = off.file
+        && lines.iter().any(|line| {
+            line.contains(['<', '[', '='])
+                || line.trim() == "---"
+                || line.starts_with("    ")
+                || line.starts_with('\t')
+                || line.trim_start().strip_prefix(':').is_some_and(|r| r.starts_with([' ', '\t']))
+        })
+        || !off.code_divider && lines.iter().any(|line| fence(line).is_some())
+        || lines.iter().any(|line| line.contains('|'));
+    let mut parsed = if needs_parser { commonmark_spans(lines, off).into_iter().peekable() } else { Vec::new().into_iter().peekable() };
     let mut i = 0;
     // Ordered items continue the previous item's numbering.
     let mut last_list = false;
-    // Each pass adds at most one block: (blocks, line) when the pass began.
+    // Every block made by one fragment shares its original line range.
     let mut mark = (0, 0);
     loop {
-        if let Some(s) = spans.as_deref_mut() && out.len() > mark.0 { s.push((mark.1, i)); }
+        if let Some(s) = spans.as_deref_mut() { s.resize(out.len(), (mark.1, i.min(lines.len()))); }
         mark = (out.len(), i);
         if i >= lines.len() { break; }
+        if off.file && let Some((b, n)) = parse_details(&lines[i..], off) {
+            out.push(b);
+            i += n;
+            last_list = false;
+            continue;
+        }
+        while parsed.peek().is_some_and(|(start, _, _)| *start < i) { parsed.next(); }
+        if parsed.peek().is_some_and(|(start, _, _)| *start == i) {
+            let (_, end, blocks) = parsed.next().unwrap();
+            out.extend(blocks);
+            i = end;
+            last_list = false;
+            continue;
+        }
         let line = lines[i];
         // Blank lines are empty paragraphs (none before the first block).
         if line.trim().is_empty() {
@@ -1058,11 +1401,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             let mut code = vec![];
             let mut j = i + 1;
             while j < lines.len() {
-                if let Some((c2, n2, rest)) = fence(lines[j])
-                    && c2 == fc
-                    && n2 >= n
-                    && rest.is_empty()
-                {
+                if closes_fence(lines[j], fc, n) {
                     break;
                 }
                 code.push(dedent(lines[j], ind));
@@ -1143,7 +1482,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             i += 1;
             continue;
         }
-        if quote_line(body).is_some() && !off.quote {
+        if quote_line(body).is_some() && !off.quote && off.quote_depth < 8 {
             let mut sub = vec![];
             while i < lines.len() {
                 let Some(r) = quote_line(lines[i].trim()) else {
@@ -1161,7 +1500,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             }
             // In a Markdown file edited as itself too: the callout keeps its `[!type]` (`md`) to be written back.
             if let Some(b) = md_callout(&sub, off) { out.push(b); continue; }
-            let kids = md_blocks(&sub, Off { quote: true, ..off }, None);
+            let kids = md_blocks(&sub, Off { quote_depth: off.quote_depth + 1, ..off }, None);
             if !kids.is_empty() {
                 out.push(Block::new(BlockKind::Quote, RichText::default()).with_children(kids));
             }
@@ -1172,10 +1511,12 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             i += n;
             continue;
         }
-        if off.file && let Some((alt, src, width)) = image_line(body).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w) }).or_else(|| html_image_line(body)) {
+        if off.file && let Some((a, src)) = image_line(body) {
+            let (a, width) = alt_width(a);
+            let alt = md_inline(a).text;
             let caption = (off.alt && !alt.is_empty()).then_some(alt);
             let mut b = Block::new(
-                BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption, crop: None },
+                BlockKind::Image { src_kind: "src".into(), src: src.into(), width, height: None, caption, link: None, crop: None },
                 RichText::default(),
             );
             b.align = crate::model::Align::Center;
@@ -1209,18 +1550,226 @@ pub fn alt_width(alt: &str) -> (&str, Option<f32>) {
     (a.trim_end(), w.parse::<f32>().ok().filter(|w| *w > 0.))
 }
 
-/// `<img src="…" alt="…" width="…">` filling the whole line, as GitHub
-/// READMEs and some editors write a picture: its alt, src and width in px
-/// (`auto`, percentages and the height are left to the picture itself).
-fn html_image_line(s: &str) -> Option<(String, String, Option<f32>)> {
-    if !s.get(..4)?.eq_ignore_ascii_case("<img") || !s.ends_with('>') { return None; }
-    let dom = html5ever::parse_document(RcDom::default(), Default::default()).from_utf8().read_from(&mut s.as_bytes()).ok()?;
-    let body = find(&dom.document, "body")?;
-    let kids = body.children.borrow();
-    let [img] = &kids[..] else { return None };
-    if tag(img).as_deref() != Some("img") { return None; }
-    let src = attr(img, "src")?.trim().to_string();
-    (!src.is_empty()).then(|| (attr(img, "alt").unwrap_or_default().trim().to_string(), src, width_px(img)))
+/// CommonMark + GFM + Quiet extensions shared across parsing, highlighting and source-map passes.
+pub(crate) fn gfm_options() -> pulldown_cmark::Options {
+    use pulldown_cmark::Options;
+    Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_MATH
+        | Options::ENABLE_WIKILINKS
+        | Options::ENABLE_DEFINITION_LIST
+}
+
+/// Rewrite Quiet-specific inline `pulldown_cmark` events (wiki links/embeds, math, footnotes)
+/// into HTML placeholders before pushing through `pulldown_cmark::html::push_html`.
+fn rewrite_cm_event<'a>(event: &mut pulldown_cmark::Event<'a>, raw: &'a str, wiki_image: &mut bool) {
+    use pulldown_cmark::{Event, LinkType, Tag};
+    match event {
+        Event::Start(Tag::Link { link_type: LinkType::WikiLink { .. }, .. }) => {
+            if let Some(inside) = raw.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")) {
+                *event = Event::InlineHtml(format!("<a href=\"quiet-wiki:{}\">", crate::clip_html::esc(inside)).into());
+            }
+        }
+        Event::InlineMath(math) | Event::DisplayMath(math) => {
+            let currency = raw.starts_with('$') && !raw.starts_with("$$") && numeric_currency(math);
+            *event = if currency {
+                Event::Text(raw.into())
+            } else {
+                Event::InlineHtml(format!("<span data-quiet-math=\"{}\"></span>", crate::clip_html::esc(math)).into())
+            };
+        }
+        Event::FootnoteReference(id) => {
+            *event = Event::InlineHtml(format!("<span data-quiet-footnote=\"{}\"></span>", crate::clip_html::esc(id)).into());
+        }
+        Event::Start(Tag::Image { link_type: LinkType::WikiLink { .. }, .. }) => {
+            // The library resolves Obsidian embeds after parsing, with its vault paths and width rules.
+            *wiki_image = true;
+            *event = Event::Text(raw.into());
+        }
+        _ => {}
+    }
+}
+
+/// CommonMark supplies source ranges for HTML, indented code, Setext headings
+/// and links and pictures that need the entire file's reference definitions.
+fn commonmark_spans(lines: &[&str], off: Off) -> Vec<(usize, usize, Vec<Block>)> {
+    use pulldown_cmark::{CodeBlockKind, Event, LinkType, Parser, Tag, TagEnd, html};
+    let source = lines.join("\n");
+    let starts: Vec<_> = std::iter::once(0).chain(source.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    let line_start = |byte| starts.partition_point(|&start| start <= byte) - 1;
+    let mut fragments = vec![];
+    let row_seq = std::rc::Rc::new(std::cell::Cell::new(0));
+    let parser = Parser::new_ext(&source, gfm_options());
+    let mut events = parser.into_offset_iter();
+    while let Some((event, span)) = events.next() {
+        match event {
+            Event::Start(Tag::HtmlBlock) => {
+                let start = line_start(span.start);
+                if off.file && source[starts[start]..span.start].trim().is_empty() {
+                    fragments.push((start, line_start(span.end - 1) + 1, read_html_with_seq(&source[span], off, row_seq.clone())));
+                }
+                for (event, _) in events.by_ref() {
+                    if event == Event::End(TagEnd::HtmlBlock) { break; }
+                }
+            }
+            Event::Start(Tag::CodeBlock(kind)) if !off.code_divider => {
+                let start = line_start(span.start);
+                let end = line_start(span.end - 1) + 1;
+                let mut code = String::new();
+                for (event, _) in events.by_ref() {
+                    match event {
+                        Event::End(TagEnd::CodeBlock) => break,
+                        Event::Text(text) => code.push_str(&text),
+                        _ => {}
+                    }
+                }
+                if (off.file || matches!(kind, CodeBlockKind::Fenced(_)))
+                    && source[starts[start]..span.start].trim().is_empty()
+                {
+                    let info = match kind {
+                        CodeBlockKind::Indented => "",
+                        CodeBlockKind::Fenced(ref info) => info.split_whitespace().next().unwrap_or(""),
+                    };
+                    let lang = if off.file { crate::lang::from_token(info) } else { crate::lang::resolve(info).to_string() };
+                    let code = code.strip_suffix('\n').unwrap_or(&code);
+                    let block = Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false }, RichText::plain(code));
+                    fragments.push((start, end, vec![block]));
+                }
+            }
+            Event::Start(Tag::Table(alignments)) => {
+                let start = line_start(span.start);
+                let end = line_start(span.end - 1) + 1;
+                let aligns: Vec<Align> = alignments
+                    .iter()
+                    .map(|a| match a {
+                        pulldown_cmark::Alignment::Center => Align::Center,
+                        pulldown_cmark::Alignment::Right => Align::Right,
+                        pulldown_cmark::Alignment::Left | pulldown_cmark::Alignment::None => Align::Left,
+                    })
+                    .collect();
+                let ncols = aligns.len();
+                let mut rows: Vec<Vec<TableCell>> = vec![];
+                let mut row: Vec<TableCell> = vec![];
+                for (event, range) in events.by_ref() {
+                    match event {
+                        Event::End(TagEnd::Table) => break,
+                        Event::Start(Tag::TableHead | Tag::TableRow) => row.clear(),
+                        Event::End(TagEnd::TableHead | TagEnd::TableRow) if !row.is_empty() => {
+                            rows.push(std::mem::take(&mut row));
+                        }
+                        Event::Start(Tag::TableCell) => {
+                            let col = row.len();
+                            let raw = source[range].trim();
+                            let cell_text = if raw.contains("\\|") {
+                                std::borrow::Cow::Owned(raw.replace("\\|", "|"))
+                            } else {
+                                std::borrow::Cow::Borrowed(raw)
+                            };
+                            let mut b = Block::new(BlockKind::Text, md_inline(&cell_text));
+                            b.align = aligns.get(col).copied().unwrap_or(Align::Left);
+                            row.push(TableCell { blocks: vec![b], ..TableCell::empty() });
+                        }
+                        _ => {}
+                    }
+                }
+                if ncols > 0
+                    && !rows.is_empty()
+                    && source[starts[start]..span.start].trim().is_empty()
+                    && lines[start..end].iter().all(|l| l.contains('|'))
+                {
+                    let col_widths = pipe_table_widths(&rows, ncols);
+                    let mut t = Table { col_widths, header_rows: 1, header_col: false, caption: None, rows };
+                    t.repair();
+                    fragments.push((start, end, vec![Block::new(BlockKind::Table(t), RichText::default())]));
+                }
+            }
+            Event::Start(Tag::DefinitionList) if off.file => {
+                let start = line_start(span.start);
+                let end = line_start(span.end.saturating_sub(1)) + 1;
+                let top = source[starts[start]..span.start].trim().is_empty();
+                let mut depth = 1usize;
+                let mut title_depth = 0usize;
+                let mut wiki_image = false;
+                let mut rendered = vec![Event::Start(Tag::DefinitionList)];
+                for (mut event, range) in events.by_ref() {
+                    match &event {
+                        Event::Start(Tag::DefinitionList) => depth += 1,
+                        Event::End(TagEnd::DefinitionList) => {
+                            depth -= 1;
+                            if depth == 0 { break; }
+                        }
+                        Event::Start(Tag::DefinitionListTitle) => title_depth += 1,
+                        Event::End(TagEnd::DefinitionListTitle) => title_depth = title_depth.saturating_sub(1),
+                        _ => {}
+                    }
+                    if wiki_image {
+                        if event == Event::End(TagEnd::Image) { wiki_image = false; }
+                        continue;
+                    }
+                    let raw = &source[range];
+                    if matches!(event, Event::SoftBreak) && title_depth > 0 {
+                        event = Event::HardBreak;
+                    } else {
+                        rewrite_cm_event(&mut event, raw, &mut wiki_image);
+                    }
+                    rendered.push(event);
+                }
+                if top {
+                    rendered.push(Event::End(TagEnd::DefinitionList));
+                    let mut fragment = String::new();
+                    html::push_html(&mut fragment, rendered.into_iter());
+                    fragments.push((start, end, read_html_with_seq(&fragment, off, row_seq.clone())));
+                }
+            }
+            Event::Start(tag @ (Tag::Paragraph | Tag::Heading { .. })) if off.file => {
+                let start = line_start(span.start);
+                let end = line_start(span.end - 1) + 1;
+                let top = source[starts[start]..span.start].trim().is_empty();
+                let closing = tag.to_end();
+                let setext = matches!(tag, Tag::Heading { .. }) && !source[span.clone()].trim_start().starts_with('#');
+                let mut needs_events = setext;
+                let mut linked_image = false;
+                let mut wiki_image = false;
+                let mut link = false;
+                let mut rendered = vec![Event::Start(tag)];
+                for (mut event, range) in events.by_ref() {
+                    if event == Event::End(closing) { break; }
+                    if wiki_image {
+                        if event == Event::End(TagEnd::Image) { wiki_image = false; }
+                        continue;
+                    }
+                    let raw = &source[range];
+                    match &event {
+                        Event::InlineHtml(html) => needs_events |= !["<br>", "<br/>", "<br />", "<u>", "</u>"].iter().any(|t| html.eq_ignore_ascii_case(t)),
+                        Event::Start(Tag::Link { link_type, .. }) => {
+                            link = true;
+                            if !matches!(link_type, LinkType::WikiLink { .. }) {
+                                needs_events |= !matches!(link_type, LinkType::Inline);
+                            }
+                        }
+                        Event::End(TagEnd::Link) => link = false,
+                        Event::Start(Tag::Image { link_type, .. }) if !matches!(link_type, LinkType::WikiLink { .. }) => {
+                            linked_image |= link;
+                            needs_events |= !matches!(link_type, LinkType::Inline);
+                        }
+                        _ => {}
+                    }
+                    rewrite_cm_event(&mut event, raw, &mut wiki_image);
+                    rendered.push(event);
+                }
+                if top && (needs_events || linked_image) {
+                    rendered.push(Event::End(closing));
+                    let mut fragment = String::new();
+                    html::push_html(&mut fragment, rendered.into_iter());
+                    fragments.push((start, end, read_html_with_seq(&fragment, off, row_seq.clone())));
+                }
+            }
+            _ => {}
+        }
+    }
+    fragments
 }
 
 /// A quote that is really a callout: GitHub's / Obsidian's `[!NOTE] Title`
@@ -1256,7 +1805,7 @@ fn md_callout(lines: &[&str], off: Off) -> Option<Block> {
         rest[0] = body;
         (e.to_string(), "orange", None, rest, None)
     };
-    let mut kids = md_blocks(&rest, Off { quote: true, ..off }, None);
+    let mut kids = md_blocks(&rest, Off { quote_depth: off.quote_depth + 1, ..off }, None);
     if let Some(t) = title {
         let mut t = md_inline(&t);
         let n = t.len();
@@ -1409,6 +1958,15 @@ pub fn is_numeric_math(src: &str) -> bool {
     src.contains('\\') || src.contains('=') || src.contains('+') || src.contains('/') || src.contains("×") || src.contains("÷")
 }
 
+fn numeric_currency(src: &str) -> bool {
+    src.starts_with(|c: char| c.is_ascii_digit()) && !is_numeric_math(src)
+}
+
+fn wiki_label(inside: &str) -> Option<&str> {
+    let (target, label) = inside.split_once('|').unwrap_or((inside, inside));
+    (!target.trim().is_empty() && !label.is_empty()).then_some(label)
+}
+
 /// Inline Markdown: code spans, equations, links, bare URLs and the emphasis
 /// rules of the live shortcuts (`~x~` is underline), and paired `<u>…</u>`
 /// (how Markdown export writes underline; no other HTML). Paste turns escapes,
@@ -1425,6 +1983,192 @@ pub(crate) fn char_ref(s: &str) -> Option<(char, usize)> {
 }
 
 pub fn md_inline(s: &str) -> RichText {
+    // The compatibility reader still handles full-width markup and literal
+    // whitespace rules which differ from a CommonMark paragraph.
+    if s.contains(['【', '＊', '\n']) {
+        return legacy_md_inline(s);
+    }
+    if !s.contains(['*', '_', '`', '[', '\\', '&', '$', '~', '<']) && !s.contains("://") && !s.contains("www.") {
+        return RichText::plain(s);
+    }
+    commonmark_inline(s).unwrap_or_else(|| legacy_md_inline(s))
+}
+
+fn bare_url_at(rest: &str, prev: Option<char>) -> Option<(&str, String)> {
+    let c = rest.chars().next()?;
+    if !matches!(c, 'h' | 'w') || prev.is_some_and(char::is_alphanumeric) {
+        return None;
+    }
+    let l = rest.get(..8).unwrap_or(rest).to_ascii_lowercase();
+    if !(l.starts_with("https://") || l.starts_with("http://") || l.starts_with("www.")) {
+        return None;
+    }
+    let end = rest.find(|c: char| c.is_whitespace() || "<>\"'`".contains(c) || !c.is_ascii()).unwrap_or(rest.len());
+    let url = rest[..end].trim_end_matches(|c: char| ".,;:!?)]}*_~".contains(c));
+    let host = url.split_once("://").map_or(url, |(_, host)| host);
+    if host.len() <= 3 || !host.contains('.') {
+        return None;
+    }
+    let href = if l.starts_with("www.") { format!("https://{url}") } else { url.to_string() };
+    Some((url, href))
+}
+
+fn push_text_with_bare_urls(out: &mut RichText, text: &str, marks: Marks) {
+    if marks.link.is_some() || !text.contains("://") && !text.contains("www.") {
+        out.push(text, marks);
+        return;
+    }
+    let mut prev = out.text.chars().next_back();
+    let mut start = 0;
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        if let Some((url, href)) = bare_url_at(rest, prev) {
+            if i > start {
+                out.push(&text[start..i], marks.clone());
+            }
+            out.push(url, Marks { link: Some(href), ..marks.clone() });
+            i += url.len();
+            start = i;
+            prev = url.chars().next_back();
+            continue;
+        }
+        let c = rest.chars().next().unwrap();
+        prev = Some(c);
+        i += c.len_utf8();
+    }
+    if start < text.len() {
+        out.push(&text[start..], marks);
+    }
+}
+
+fn commonmark_inline(s: &str) -> Option<RichText> {
+    use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
+    // Parse as inline content even when the text starts with a delimiter
+    // with a different meaning at the beginning of a Markdown block.
+    let leading = s.len() - s.trim_start_matches([' ', '\t']).len();
+    let tail = s.trim_end_matches([' ', '\t']);
+    if leading >= tail.len() { return Some(RichText::plain(s)); }
+    let source = format!("x {}", &tail[leading..]);
+    let options = Options::ENABLE_MATH | Options::ENABLE_WIKILINKS | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_OLD_FOOTNOTES;
+    let mut events = Parser::new_ext(&source, options).into_offset_iter();
+    if events.next()?.0 != Event::Start(Tag::Paragraph) { return None; }
+    let compatibility_links = s.contains(['$', '~', '<']) || s.contains("[[") || s.contains("![")
+        || s.contains("://") || s.contains("www.");
+    let mut out = RichText::plain(&s[..leading]);
+    let mut stack = vec![Marks::default()];
+    let mut literal_end = None;
+    let mut underline = 0;
+    for (event, range) in events {
+        if let Some((end, span_end)) = literal_end {
+            if event == Event::End(end) && range.end == span_end { literal_end = None; }
+            continue;
+        }
+        let raw = &source[range.clone()];
+        let mut marks = stack.last()?.clone();
+        marks.underline |= underline > 0;
+        match event {
+            Event::Start(Tag::Link { link_type: LinkType::WikiLink { .. }, .. }) => {
+                let inside = raw.strip_prefix("[[")?.strip_suffix("]]")?;
+                let label = wiki_label(inside)?;
+                out.push(label, Marks { link: Some(format!("quiet-wiki:{inside}")), ..marks });
+                literal_end = Some((TagEnd::Link, range.end));
+            }
+            Event::Start(Tag::Image { dest_url, link_type, .. }) => {
+                if matches!(link_type, LinkType::WikiLink { .. }) || inline_link_allowed(&dest_url) {
+                    out.push(raw, marks);
+                    literal_end = Some((TagEnd::Image, range.end));
+                } else { return None; }
+            }
+            Event::Start(tag) => {
+                let mut m = stack.last()?.clone();
+                match tag {
+                    Tag::Emphasis => m.italic = true,
+                    Tag::Strong => m.bold = true,
+                    Tag::Strikethrough => {
+                        if raw.starts_with("~~") && raw.ends_with("~~") {
+                            m.strike = true;
+                        } else if FILE.with(|f| f.get()) {
+                            return None;
+                        } else {
+                            let before = source.get(2..range.start)?.chars().next_back();
+                            let after = source[range.end..].chars().next();
+                            if !is_boundary(before) || !is_boundary(after) { return None; }
+                            m.underline = true;
+                        }
+                    }
+                    Tag::Link { dest_url, link_type, .. } => {
+                        if compatibility_links && (!matches!(link_type, LinkType::Inline)
+                            || raw.starts_with("[](") || !inline_link_allowed(&dest_url)) {
+                            return None;
+                        }
+                        m.link = Some(dest_url.into_string());
+                    }
+                    _ => return None,
+                }
+                stack.push(m);
+            }
+            Event::End(TagEnd::Paragraph) => {}
+            Event::End(_) => { stack.pop(); }
+            Event::Text(text) => {
+                // The prefix forces inline parsing and isn't part of the document.
+                let text = if range.start == 0 { text.strip_prefix("x ")? } else { &text };
+                // Keep the legacy behavior for math and Wiki delimiters the parser didn't recognize.
+                if raw.contains(['$', '~']) || raw.contains("[[") {
+                    return None;
+                }
+                push_text_with_bare_urls(&mut out, text, marks);
+            }
+            Event::FootnoteReference(id) => {
+                let def = leading == 0 && range.start == 2 && source[range.end..].starts_with(':');
+                let bang = source[2..range.start].ends_with('!');
+                let valid = footnote_ref(raw).is_some_and(|(parsed, len)| parsed == id.as_ref() && len == raw.len());
+                if !def && !bang && valid && !source[range.end..].starts_with('(') {
+                    out.push(crate::editor::core::EQUATION, Marks {
+                        inline: Some(crate::docxml::to_inline(InlineKind::Footnote(id.into_string()))),
+                        ..marks
+                    });
+                } else {
+                    out.push(raw, marks);
+                }
+            }
+            Event::InlineHtml(tag) if ["<br>", "<br/>", "<br />"].iter().any(|br| tag.eq_ignore_ascii_case(br)) => out.push("\n", marks),
+            Event::InlineHtml(tag) if tag.as_ref() == "<u>" => {
+                find_u_close(&source[range.end..]).filter(|&end| end > 0)?;
+                underline += 1;
+            }
+            Event::InlineHtml(tag) if tag.as_ref() == "</u>" && underline > 0 => underline -= 1,
+            Event::InlineHtml(_) => return None,
+            Event::InlineMath(_) | Event::DisplayMath(_) => {
+                let delim = if raw.starts_with("$$") { "$$" } else { "$" };
+                let inner = raw.strip_prefix(delim)?.strip_suffix(delim)?;
+                let before = source[..range.start].chars().next_back();
+                let after = source[range.end..].chars().next();
+                if !math_boundary(before) || !math_boundary(after) || after == Some('$')
+                    || inner.starts_with([' ', '$']) || inner.trim().is_empty()
+                {
+                    return None;
+                }
+                if delim == "$" && numeric_currency(inner) {
+                    out.push(raw, marks);
+                } else {
+                    out.push(crate::editor::core::EQUATION, Marks {
+                        inline: Some(crate::docxml::to_inline(InlineKind::Equation(markdown_equation_source(inner)))),
+                        ..marks
+                    });
+                }
+            }
+            Event::Code(text) => out.push(&text, Marks { code: true, ..marks }),
+            _ => return None,
+        }
+    }
+    if underline != 0 || literal_end.is_some() { return None; }
+    out.push(&s[tail.len()..], Marks::default());
+    Some(out)
+}
+
+fn legacy_md_inline(s: &str) -> RichText {
+    let spans = commonmark_standard_spans(s);
     let mut out = RichText::default();
     let mut plain = String::new();
     let flush = |plain: &mut String, out: &mut RichText| {
@@ -1461,13 +2205,13 @@ pub fn md_inline(s: &str) -> RichText {
         if c == '`' {
             let n = rest.bytes().take_while(|&b| b == b'`').count();
             let delim = &rest[..n];
-            if let Some(end) = find_run(&rest[n..], delim, b'`') {
-                let inner = &rest[n..n + end];
+            if let Some(&(end, 0)) = spans.get(&i) {
+                let inner = &s[i + n..end - n];
                 let inner = if inner.len() > 2 && inner.starts_with(' ') && inner.ends_with(' ') { &inner[1..inner.len() - 1] } else { inner };
                 if !inner.is_empty() {
                     flush(&mut plain, &mut out);
                     out.push(inner, Marks { code: true, ..Marks::default() });
-                    i += n + end + n;
+                    i = end;
                     continue;
                 }
             }
@@ -1487,7 +2231,7 @@ pub fn md_inline(s: &str) -> RichText {
                 let inner = &body[..end];
                 let after = body[end + delim.len()..].chars().next();
                 // A lone number after `$` is money; operators make it math.
-                let digit = delim == "$" && inner.starts_with(|c: char| c.is_ascii_digit()) && !is_numeric_math(inner);
+                let digit = delim == "$" && numeric_currency(inner);
                 if digit || inner.trim().is_empty() || inner.starts_with(' ') || !math_boundary(after) || after == Some('$') {
                     continue;
                 }
@@ -1516,14 +2260,11 @@ pub fn md_inline(s: &str) -> RichText {
             continue;
         }
         if c == '[' && prev != Some('!') && let Some((inside, _)) = rest.strip_prefix("[[").and_then(|s| s.split_once("]]"))
-            && !inside.contains(['[', ']', '\n']) {
-            let (target, label) = inside.split_once('|').unwrap_or((inside, inside));
-            if !target.trim().is_empty() && !label.is_empty() {
-                flush(&mut plain, &mut out);
-                out.push(label, Marks { link: Some(format!("quiet-wiki:{inside}")), ..Default::default() });
-                i += inside.len() + 4;
-                continue;
-            }
+            && !inside.contains(['[', ']', '\n']) && let Some(label) = wiki_label(inside) {
+            flush(&mut plain, &mut out);
+            out.push(label, Marks { link: Some(format!("quiet-wiki:{inside}")), ..Default::default() });
+            i += inside.len() + 4;
+            continue;
         }
         // Links `[text](url)`.
         if c == '!' && rest.starts_with("![") && let Some((_, _, used)) = link_at(&rest[1..]) {
@@ -1531,22 +2272,12 @@ pub fn md_inline(s: &str) -> RichText {
             i += used + 1;
             continue;
         }
-        if c == '[' {
-            let open = 0;
-            if let Some((label, url, used)) = link_at(&rest[open..]) {
-                flush(&mut plain, &mut out);
-                let mut t = md_inline(label);
-                if t.is_empty() {
-                    t = RichText::plain(url);
-                }
-                let len = t.len();
-                t.update_marks(0..len, |m| m.link = Some(url.to_string()));
-                out.append(&t);
-                i += open + used;
-                continue;
-            }
-        }
-        if c == '\u{3010}' && let Some((label, url, used)) = cjk_link_at(rest) {
+        let link = match c {
+            '[' => link_at(rest),
+            '【' => cjk_link_at(rest),
+            _ => None,
+        };
+        if let Some((label, url, used)) = link {
             flush(&mut plain, &mut out);
             let mut t = md_inline(label);
             if t.is_empty() {
@@ -1559,20 +2290,11 @@ pub fn md_inline(s: &str) -> RichText {
             continue;
         }
         // Bare URLs (they get links when drawn).
-        if (c == 'h' || c == 'w') && !prev.is_some_and(|p| p.is_alphanumeric()) {
-            let l = rest.get(..8).unwrap_or(rest).to_ascii_lowercase();
-            if l.starts_with("https://") || l.starts_with("http://") || l.starts_with("www.") {
-                let end = rest.find(|c: char| c.is_whitespace() || "<>\"'`".contains(c) || !c.is_ascii()).unwrap_or(rest.len());
-                let url = rest[..end].trim_end_matches(|c: char| ".,;:!?)]}*_~".contains(c));
-                let host = url.splitn(2, "://").last().unwrap_or("");
-                if host.len() > 3 && host.contains('.') {
-                    flush(&mut plain, &mut out);
-                    let href = if l.starts_with("www.") { format!("https://{url}") } else { url.to_string() };
-                    out.push(url, Marks { link: Some(href), ..Marks::default() });
-                    i += url.len();
-                    continue;
-                }
-            }
+        if let Some((url, href)) = bare_url_at(rest, prev) {
+            flush(&mut plain, &mut out);
+            out.push(url, Marks { link: Some(href), ..Marks::default() });
+            i += url.len();
+            continue;
         }
         if let Some(body) = rest.strip_prefix("<u>") && let Some(end) = find_u_close(body).filter(|&e| e > 0) {
             flush(&mut plain, &mut out);
@@ -1603,39 +2325,38 @@ pub fn md_inline(s: &str) -> RichText {
             i += run.len();
             continue;
         }
-        // Emphasis.
         if matches!(c, '*' | '_' | '~') {
             let n = rest.bytes().take_while(|&b| b == c as u8).count();
-            let run = &rest[..n];
-            let rule: Option<fn(&mut Marks)> = match (c, n) {
-                ('*' | '_', 3) => Some(|m| {
-                    m.bold = true;
-                    m.italic = true
-                }),
-                ('*' | '_', 2) => Some(|m| m.bold = true),
-                ('*' | '_', 1) => Some(|m| m.italic = true),
-                ('~', 2) => Some(|m| m.strike = true),
-                ('~', 1) if !FILE.with(|f| f.get()) => Some(|m| m.underline = true),
-                _ => None,
+            let underline = c == '~' && n == 1 && !FILE.with(|f| f.get());
+            let span = if underline {
+                find_underline_close(&rest[1..]).map(|end| (i + end + 2, 1))
+            } else if c == '~' && n == 1 {
+                None
+            } else {
+                spans.get(&i).copied().filter(|&(_, width)| width != 0)
             };
-            let bounded = c == '_' || (c == '~' && n == 1);
-            if let Some(set) = rule
+            let bounded = c == '_' || underline;
+            if let Some((end, width)) = span
                 && (!bounded || is_boundary(prev))
-                && let Some(end) = find_run(&rest[n..], run, c as u8)
+                && (!bounded || is_boundary(s[end..].chars().next()))
             {
-                let inner = &rest[n..n + end];
-                let after = rest[n + end + n..].chars().next();
-                if !inner.starts_with(char::is_whitespace) && !inner.ends_with(char::is_whitespace) && (!bounded || is_boundary(after)) {
+                let inner = &s[i + width..end - width];
+                if !inner.starts_with(char::is_whitespace) && !inner.ends_with(char::is_whitespace) {
                     flush(&mut plain, &mut out);
                     let mut t = md_inline(inner);
                     let len = t.len();
-                    t.update_marks(0..len, set);
+                    t.update_marks(0..len, |m| {
+                        m.underline |= underline;
+                        m.strike |= c == '~' && !underline;
+                        m.bold |= c != '~' && width > 1;
+                        m.italic |= c != '~' && width != 2;
+                    });
                     out.append(&t);
-                    i += n + end + n;
+                    i = end;
                     continue;
                 }
             }
-            plain.push_str(run);
+            plain.push_str(&rest[..n]);
             i += n;
             continue;
         }
@@ -1644,6 +2365,35 @@ pub fn md_inline(s: &str) -> RichText {
     }
     flush(&mut plain, &mut out);
     out
+}
+
+fn inline_link_allowed(url: &str) -> bool {
+    link_ok(url) || relative_link(url) || url.starts_with("www.")
+}
+
+/// Standard inline ranges from the library. Width zero denotes a code span.
+fn commonmark_standard_spans(s: &str) -> rustc_hash::FxHashMap<usize, (usize, usize)> {
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+    if !s.contains(['`', '*', '_', '~']) { return Default::default(); }
+    let source = format!("x {s}");
+    Parser::new_ext(&source, Options::ENABLE_STRIKETHROUGH).into_offset_iter().filter_map(|(event, span)| {
+        if !matches!(event, Event::Code(_) | Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough)) { return None; }
+        let start = span.start.checked_sub(2)?;
+        let end = span.end - 2;
+        let raw = &s[start..end];
+        let marker = *raw.as_bytes().first()?;
+        let leading = raw.bytes().take_while(|&b| b == marker).count();
+        let trailing = raw.bytes().rev().take_while(|&b| b == marker).count();
+        let width = match event {
+            Event::Code(_) if marker == b'`' && leading == trailing && raw.len() > 2 * leading => 0,
+            Event::Start(Tag::Emphasis | Tag::Strong) if matches!(marker, b'*' | b'_') && leading == 3 && trailing == 3 && raw.len() > 6 => 3,
+            Event::Start(Tag::Emphasis) if matches!(marker, b'*' | b'_') && trailing >= 1 => 1,
+            Event::Start(Tag::Strong) if matches!(marker, b'*' | b'_') && leading >= 2 && trailing >= 2 => 2,
+            Event::Start(Tag::Strikethrough) if marker == b'~' && leading == 2 && trailing == 2 => 2,
+            _ => return None,
+        };
+        Some((start, (end, width)))
+    }).collect()
 }
 
 /// `[^id]` at the start of `s`: the id and the bytes used. An id is what
@@ -1663,6 +2413,7 @@ pub fn footnote_def(s: &str) -> Option<&str> {
 /// Offset of the `</u>` closing an opened `<u>`: nested pairs count, escapes
 /// and code spans are skipped (a tag inside code is text).
 fn find_u_close(s: &str) -> Option<usize> {
+    let spans = commonmark_standard_spans(s);
     let mut depth = 0;
     let mut i = 0;
     while i < s.len() {
@@ -1670,7 +2421,7 @@ fn find_u_close(s: &str) -> Option<usize> {
         if rest.starts_with('\\') && rest[1..].starts_with(|c: char| c.is_ascii_punctuation()) { i += 2; continue; }
         if rest.starts_with('`') {
             let n = rest.bytes().take_while(|&b| b == b'`').count();
-            i += find_run(&rest[n..], &rest[..n], b'`').map_or(n, |end| n + end + n);
+            i = spans.get(&i).map_or(i + n, |&(end, _)| end);
             continue;
         }
         if rest.starts_with("<u>") { depth += 1; i += 3; continue; }
@@ -1685,7 +2436,7 @@ fn find_u_close(s: &str) -> Option<usize> {
     None
 }
 
-/// `find_run` for a run of `＊` (not part of a longer one), non-empty match only.
+/// Find a closing run of full-width stars outside longer runs.
 fn find_wide_run(s: &str, delim: &str) -> Option<usize> {
     let mut from = 0;
     while let Some(k) = s[from..].find(delim) {
@@ -1696,25 +2447,12 @@ fn find_wide_run(s: &str, delim: &str) -> Option<usize> {
     None
 }
 
-/// Offset in `s` of a delimiter run exactly equal to `delim` (not part of a
-/// longer run of `ch`), skipping a non-empty match only.
-fn find_run(s: &str, delim: &str, ch: u8) -> Option<usize> {
-    let b = s.as_bytes();
-    let mut from = 0;
-    while let Some(k) = s[from..].find(delim) {
-        let at = from + k;
-        let before_ok = at == 0 || b[at - 1] != ch;
-        let after_ok = b.get(at + delim.len()) != Some(&ch);
-        if at > 0 && before_ok && after_ok {
-            return Some(at);
-        }
-        from = at + delim.len().max(1);
-        // Skip the rest of a longer run.
-        while b.get(from) == Some(&ch) {
-            from += 1;
-        }
-    }
-    None
+/// Find a closing single tilde for Quiet's underline syntax.
+fn find_underline_close(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    s.match_indices('~').map(|(i, _)| i).find(|&i| {
+        i > 0 && bytes[i - 1] != b'~' && bytes.get(i + 1) != Some(&b'~')
+    })
 }
 
 /// `[label](url "title")` at the start of `s`: (label, url, bytes used).
@@ -1744,7 +2482,7 @@ fn link_at(s: &str) -> Option<(&str, &str, usize)> {
     let end = inner.find(')')?;
     let target = inner[..end].trim();
     let url = if let Some(inner) = target.strip_prefix('<').and_then(|s| s.split_once('>')) { inner.0 } else { target.split_whitespace().next().unwrap_or("").trim_matches(['<', '>']) };
-    if url.is_empty() || !(link_ok(url) || relative_link(url) || url.starts_with("www.")) {
+    if !inline_link_allowed(url) {
         return None;
     }
     Some((&s[1..close], url, close + 1 + 1 + end + 1))
@@ -1942,6 +2680,70 @@ mod tests {
     }
 
     #[test]
+    fn commonmark_inline_handles_math_wiki_and_standard_marks_together() {
+        let t = super::commonmark_inline("**use $x / 2$ and [[Page#Section|the alias]]**; tax($7$).").unwrap();
+        assert_eq!(t.text, format!("use {} and the alias; tax($7$).", crate::editor::core::EQUATION));
+        assert!(t.spans().any(|(_, m)| m.bold && m.inline.as_ref().and_then(|i| i.equation()) == Some("x / 2")));
+        assert!(t.spans().any(|(r, m)| m.bold && m.link.as_deref() == Some("quiet-wiki:Page#Section|the alias") && &t.text[r] == "the alias"));
+    }
+
+    #[test]
+    fn commonmark_inline_handles_footnotes_entities_and_bare_urls() {
+        let t = super::commonmark_inline("See **https://example.com/a_b**[^note-1] and &#32;www.example.org.").unwrap();
+        assert_eq!(t.text, format!("See https://example.com/a_b{} and  www.example.org.", crate::editor::core::EQUATION));
+        assert!(t.spans().any(|(r, m)| m.bold && m.link.as_deref() == Some("https://example.com/a_b") && &t.text[r] == "https://example.com/a_b"));
+        assert!(t.spans().any(|(_, m)| m.inline.as_ref().and_then(|i| i.footnote()) == Some("note-1")));
+        assert!(t.spans().any(|(r, m)| m.link.as_deref() == Some("https://www.example.org") && &t.text[r] == "www.example.org"));
+        let def = super::commonmark_inline("[^note-1]: Body *em*").unwrap();
+        assert_eq!(def.text, "[^note-1]: Body em");
+        assert!(def.spans().all(|(_, m)| m.inline.is_none()));
+        assert!(def.spans().any(|(r, m)| m.italic && &def.text[r] == "em"));
+    }
+
+    #[test]
+    fn commonmark_table_spans_keep_alignment_and_escaped_pipes() {
+        let lines = ["| Name | Value |", "| :--- | ---: |", "| a\\|b | **10** |", "", "after"];
+        let spans = super::commonmark_spans(&lines, super::Off::default());
+        let [(start, end, blocks)] = spans.as_slice() else { panic!("wrong table spans: {spans:?}") };
+        assert_eq!((*start, *end), (0, 3));
+        let crate::model::BlockKind::Table(t) = &blocks[0].kind else { panic!("expected table") };
+        assert_eq!(t.rows.len(), 2);
+        assert_eq!(t.rows[1][0].blocks[0].text.text, "a|b");
+        assert_eq!(t.rows[1][1].blocks[0].align, crate::model::Align::Right);
+        assert!(t.rows[1][1].blocks[0].text.spans().any(|(r, m)| m.bold && &t.rows[1][1].blocks[0].text.text[r] == "10"));
+    }
+
+    #[test]
+    fn commonmark_code_fence_keeps_source_lines_and_literal_markup() {
+        let off = super::Off { file: true, ..Default::default() };
+        let lines = ["```rust", "  [[wiki]]", "  $x$ <u>x</u>", "```", "after"];
+        let spans = super::commonmark_spans(&lines, off);
+        let [(start, end, blocks)] = spans.as_slice() else { panic!("wrong code spans: {spans:?}") };
+        assert_eq!((*start, *end), (0, 4));
+        assert_eq!(blocks[0].text.text, "  [[wiki]]\n  $x$ <u>x</u>");
+        assert!(matches!(&blocks[0].kind, crate::model::BlockKind::Code { lang, .. } if lang == &crate::lang::resolve("rust").to_string()));
+    }
+
+    #[test]
+    fn commonmark_inline_keeps_quiet_markup_with_standard_links_and_code() {
+        let t = super::commonmark_inline("**<u>one</u> two** [link](https://x.y)<br>`<u>code</u>` ![[file.png]]").unwrap();
+        assert_eq!(t.text, "one two link\n<u>code</u> ![[file.png]]");
+        assert!(t.spans().any(|(r, m)| m.underline && m.bold && &t.text[r] == "one"));
+        assert!(t.spans().any(|(r, m)| !m.underline && m.bold && &t.text[r] == " two"));
+        assert!(t.spans().any(|(r, m)| m.code && !m.underline && &t.text[r] == "<u>code</u>"));
+    }
+
+    #[test]
+    fn full_width_markup_can_contain_standard_nested_emphasis() {
+        let t = super::md_inline("＊＊bold *italic*＊＊ and **outer ＊inner＊** and `＊literal＊`");
+        assert_eq!(t.text, "bold italic and outer inner and ＊literal＊");
+        for word in ["italic", "inner"] {
+            assert!(t.spans().any(|(r, m)| m.bold && m.italic && &t.text[r] == word));
+        }
+        assert!(t.spans().any(|(r, m)| m.code && &t.text[r] == "＊literal＊"));
+    }
+
+    #[test]
     fn markdown_html_images() {
         use crate::model::BlockKind;
         let off = super::Off { file: true, alt: true, ..Default::default() };
@@ -1959,6 +2761,72 @@ mod tests {
         }
         // Pasting keeps it as text, as with `![](…)`.
         assert!(matches!(super::markdown_to_blocks(r#"<img src="a.png">"#, super::Off::default())[0].kind, BlockKind::Text));
+    }
+
+    #[test]
+    fn commonmark_spans_and_inline_events() {
+        use crate::model::BlockKind;
+        let off = super::Off { file: true, ..Default::default() };
+        let source = "Setext title\n============\n\nRead [the reference][manual] and <em>HTML</em> with $x$, [^note], and [[Page|wiki]].\n\n    <p>literal code</p>\n\n[manual]: https://example.com/manual\n\n[^note]: A footnote.";
+        let blocks = super::markdown_to_blocks(source, off);
+        assert!(matches!(blocks[0].kind, BlockKind::Heading { level: 1, .. }));
+        assert!(blocks[1].text.text.starts_with("Read the reference and HTML with"));
+        assert!(blocks[1].text.runs.iter().any(|r| r.marks.link.as_deref() == Some("quiet-wiki:Page|wiki")));
+        assert!(blocks[1].text.runs.iter().any(|r| matches!(r.marks.inline.as_ref().map(|i| &i.kind), Some(crate::model::InlineKind::Equation(s)) if s == "x")));
+        assert!(blocks[1].text.runs.iter().any(|r| r.marks.inline.as_ref().and_then(|i| i.footnote()) == Some("note")));
+        assert!(blocks[1].text.runs.iter().any(|r| r.marks.link.as_deref() == Some("https://example.com/manual")));
+        assert!(blocks[1].text.runs.iter().any(|r| r.marks.italic));
+        assert!(matches!(blocks[2].kind, BlockKind::Code { .. }));
+        assert_eq!(blocks[2].text.text, "<p>literal code</p>");
+        let rich = super::md_inline("**bold and *nested*** &amp; `code`");
+        assert_eq!(rich.text, "bold and nested & code");
+        assert!(rich.runs.iter().any(|r| r.marks.bold && r.marks.italic));
+    }
+
+    #[test]
+    fn markdown_html_badge_strip_drops_per_badge_captions() {
+        let off = super::Off { file: true, alt: true, ..Default::default() };
+        let blocks = super::markdown_to_blocks(
+            "<p align=\"center\">\n  <img src=\"https://img.shields.io/badge/a-1-blue\" alt=\"One\">\n  <img src=\"https://img.shields.io/badge/b-2-orange\" alt=\"Two\">\n</p>\n\n<p align=\"center\">\n  <img src=\"docs/images/a.svg\" height=\"56\" alt=\"A\">\n  <img src=\"docs/images/b.svg\" height=\"56\" alt=\"B\">\n</p>",
+            off,
+        );
+        assert_eq!(blocks.len(), 4);
+        assert!(blocks.iter().all(|b| matches!(&b.kind, crate::model::BlockKind::Image { caption: None, .. })));
+        assert!(blocks[0].inline_row.is_some());
+        assert_eq!(blocks[0].inline_row, blocks[1].inline_row);
+        assert!(blocks[2].inline_row.is_some());
+        assert_eq!(blocks[2].inline_row, blocks[3].inline_row);
+        assert_ne!(blocks[0].inline_row, blocks[2].inline_row);
+    }
+
+    #[test]
+    fn markdown_picture_keeps_dark_mode_source() {
+        let off = super::Off { file: true, alt: true, ..Default::default() };
+        let blocks = super::markdown_to_blocks(
+            "<a href=\"https://www.star-history.com/#s1dashu/quiet-md&type=date\">\n  <picture>\n    <source media=\"(prefers-color-scheme: dark)\" srcset=\"https://api.star-history.com/svg?repos=s1dashu/quiet-md&type=date&theme=dark\" />\n    <img alt=\"Star History Chart\" src=\"https://api.star-history.com/svg?repos=s1dashu/quiet-md&type=date\" />\n  </picture>\n</a>",
+            off,
+        );
+        assert_eq!(blocks.len(), 1);
+        assert!(matches!(
+            &blocks[0].kind,
+            crate::model::BlockKind::Image { src, link: Some(_), .. }
+                if src == "https://api.star-history.com/svg?repos=s1dashu/quiet-md&type=date"
+        ));
+        assert_eq!(
+            blocks[0].dark_src.as_deref(),
+            Some("https://api.star-history.com/svg?repos=s1dashu/quiet-md&type=date&theme=dark")
+        );
+    }
+
+    #[test]
+    fn markdown_embedded_html_heading() {
+        let off = super::Off { file: true, ..Default::default() };
+        let blocks = super::markdown_to_blocks("<h1>Heading</h1>\n\n<p align=\"center\"><b>Bold</b></p>", off);
+        assert_eq!(blocks.len(), 2);
+        assert!(matches!(blocks[0].kind, crate::model::BlockKind::Heading { level: 1, .. }));
+        assert_eq!(blocks[0].text.text, "Heading");
+        assert_eq!(blocks[1].text.text, "Bold");
+        assert!(blocks[1].text.runs.iter().any(|r| r.marks.bold));
     }
 
     #[test]
@@ -2100,5 +2968,76 @@ mod tests {
         let x = xml("<table><tr><th>a</th><th>b</th></tr><tr><td colspan=2>c</td></tr></table>");
         assert!(x.contains("<table"), "{x}");
         assert!(x.contains("colspan=\"2\""), "{x}");
+    }
+
+    #[test]
+    fn html_and_markdown_definition_lists() {
+        // HTML <dl>/<dt>/<dd>: bold term with indented definition child
+        let html_blocks = super::read_html("<dl><dt>HTML Term</dt><dd>HTML Definition</dd></dl>", super::Off::default());
+        assert_eq!(html_blocks.len(), 1, "{html_blocks:?}");
+        assert_eq!(html_blocks[0].text.text, "HTML Term");
+        assert!(!html_blocks[0].text.runs.is_empty() && html_blocks[0].text.runs.iter().all(|r| r.marks.bold), "{:?}", html_blocks[0].text);
+        assert_eq!(html_blocks[0].children.len(), 1);
+        assert_eq!(html_blocks[0].children[0].text.text, "HTML Definition");
+        assert!(html_blocks[0].children[0].text.runs.iter().all(|r| !r.marks.bold));
+
+        // Markdown definition list extension (Term + `: Definition` with continuation line)
+        let md = "Term 1\n: Definition for term 1\n\nTerm 2\n: Definition for term 2\n  Continued on another line\n";
+        let md_blocks = super::markdown_to_blocks(md, super::Off { file: true, ..Default::default() });
+        assert_eq!(md_blocks.len(), 2, "{md_blocks:?}");
+        assert_eq!(md_blocks[0].text.text, "Term 1");
+        assert!(!md_blocks[0].text.runs.is_empty() && md_blocks[0].text.runs.iter().all(|r| r.marks.bold));
+        assert_eq!(md_blocks[0].children.len(), 1);
+        assert_eq!(md_blocks[0].children[0].text.text, "Definition for term 1");
+        assert_eq!(md_blocks[1].text.text, "Term 2");
+        assert!(!md_blocks[1].text.runs.is_empty() && md_blocks[1].text.runs.iter().all(|r| r.marks.bold));
+        assert_eq!(md_blocks[1].children.len(), 1);
+        assert_eq!(md_blocks[1].children[0].text.text, "Definition for term 2 Continued on another line");
+    }
+
+    #[test]
+    fn github_html_sub_sup_details_comments_and_nested_quotes() {
+        let off = super::Off { file: true, ..Default::default() };
+
+        // HTML <sub> and <sup> become real Script inline objects, not parenthesized text.
+        let sub_sup = super::markdown_to_blocks("H<sub>2</sub>O and E = mc<sup>2</sup>\n", off);
+        assert_eq!(sub_sup.len(), 1);
+        assert!(!sub_sup[0].text.text.contains("(2)"), "{:?}", sub_sup[0].text);
+        let scripts: Vec<(bool, &str)> = sub_sup[0].text.runs.iter().filter_map(|r| r.marks.inline.as_ref().and_then(|i| i.script())).collect();
+        assert_eq!(scripts, [(false, "2"), (true, "2")]);
+
+        // Nested blockquotes (> >) nest as child BlockKind::Quote.
+        let quotes = super::markdown_to_blocks("> Outer\n>\n> > Nested blockquote.\n", off);
+        assert_eq!(quotes.len(), 1);
+        assert_eq!(quotes[0].kind, crate::model::BlockKind::Quote);
+        assert!(quotes[0].children.iter().any(|c| c.kind == crate::model::BlockKind::Quote && c.children.first().is_some_and(|n| n.text.text == "Nested blockquote.")), "{quotes:?}");
+
+        // Collapsible <details>: collapsed by default, expanded with `open`, inner Markdown list parsed, no leaked </details>.
+        let details = super::markdown_to_blocks("<details>\n  <summary>Click to expand</summary>\n\n  - One\n  - Two\n</details>\n", off);
+        assert_eq!(details.len(), 1, "{details:?}");
+        assert_eq!(details[0].text.text, "Click to expand");
+        assert!(details[0].folded);
+        assert_eq!(details[0].children.len(), 2);
+        assert_eq!(details[0].children[0].kind, crate::model::BlockKind::Bullet);
+        assert_eq!(details[0].children[0].text.text, "One");
+        let open_details = super::markdown_to_blocks("<details open>\n  <summary>Open</summary>\n  Body\n</details>\n", off);
+        assert_eq!(open_details.len(), 1);
+        assert!(!open_details[0].folded);
+
+        // Multi-line HTML comment is hidden instead of leaking raw text.
+        let comment = super::markdown_to_blocks("Before\n\n<!--\n  Author: DevTester\n-->\n\nAfter\n", off);
+        let texts: Vec<&str> = comment.iter().map(|b| b.text.text.as_str()).collect();
+        assert_eq!(texts, ["Before", "After"], "{comment:?}");
+
+        // Embedded <iframe> becomes a clickable card with title and normalized YouTube watch link.
+        let iframe = super::markdown_to_blocks(
+            "<iframe width=\"560\" height=\"315\" src=\"https://www.youtube.com/embed/dQw4w9WgXcQ\" title=\"YouTube video player\"></iframe>\n",
+            off,
+        );
+        assert_eq!(iframe.len(), 1, "{iframe:?}");
+        assert!(matches!(iframe[0].kind, crate::model::BlockKind::Callout { .. }));
+        assert_eq!(iframe[0].children[0].text.text, "YouTube video player");
+        assert_eq!(iframe[0].children[1].text.text, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert_eq!(iframe[0].children[0].text.runs[0].marks.link.as_deref(), Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
     }
 }

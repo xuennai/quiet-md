@@ -1628,4 +1628,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("前往", "Ir"),
     ("后退", "Atrás"),
     ("前进", "Adelante"),
+    ("复制路径", "Copiar ruta"),
+    ("复制相对路径", "Copiar ruta relativa"),
+    ("已复制路径", "Ruta copiada"),
+    ("已复制相对路径", "Ruta relativa copiada"),
 ];

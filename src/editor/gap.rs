@@ -3,7 +3,7 @@
 //! neighbour has text to put the caret in, inserts an empty paragraph there.
 
 use super::core::{DropPlace, Pos};
-use super::render::{TOP, flattens, visible_with_gaps};
+use super::render::{TOP, block_span, flattens, visible_with_gaps};
 use super::view::Editor;
 use crate::model::*;
 use gpui::*;
@@ -48,14 +48,7 @@ struct Walk<'a> {
 impl Walk<'_> {
     /// The block's rows: its own and, when its children are rows of their own, theirs.
     fn span(&self, b: &Block) -> Option<Bounds<Pixels>> {
-        let own = self.bb.get(&b.id).copied();
-        if !flattens(b) {
-            return own;
-        }
-        visible_with_gaps(&b.children, TOP)
-            .into_iter()
-            .filter_map(|(i, _)| self.span(&b.children[i]))
-            .fold(own, |a, s| Some(a.map_or(s, |a| a.union(&s))))
+        block_span(self.bb, b)
     }
 
     /// Where `list` (the children of the innermost block under the point)

@@ -44,6 +44,7 @@ mod devtools {
 }
 mod design;
 mod docinfo;
+mod copy_path;
 mod docmenu;
 mod editor;
 mod highlight;
@@ -70,6 +71,7 @@ mod tree_keys;
 mod page_keys;
 mod printing;
 mod search;
+mod source_view;
 mod siyuan;
 #[cfg(not(target_family = "wasm"))]
 mod selftest;
@@ -146,17 +148,22 @@ fn set_app_icon() {
     }
 }
 
-/// The main window's options: at `at`, else at the remembered spot on its own
+/// The main window's options: at `at`, else at the remembered spot (and maximized state) on its own
 /// display, clamped into the work area.
-pub(crate) fn main_window_options(scripted: bool, at: Option<Bounds<Pixels>>, cx: &mut App) -> WindowOptions {
+pub(crate) fn main_window_options(scripted: bool, at: Option<Bounds<Pixels>>, for_files: bool, cx: &mut App) -> WindowOptions {
     // Scripted dev runs must not steal keyboard focus from whatever the
     // user is typing into.
-    let (display_id, mut bounds) = match at { Some(at) => (None, at), None => quick_note::main_window_bounds(cx) };
-    // A half-point origin (an odd leftover height) makes AppKit grow the
-    // window by a point when it aligns the frame to pixels.
-    bounds.origin = bounds.origin.map(|v| v.round());
+    let (display_id, window_bounds) = match at {
+        Some(mut at) => {
+            // A half-point origin (an odd leftover height) makes AppKit grow the
+            // window by a point when it aligns the frame to pixels.
+            at.origin = at.origin.map(|v| v.round());
+            (None, WindowBounds::Windowed(at))
+        }
+        None => quick_note::main_window_placement(for_files, scripted, cx),
+    };
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(window_bounds),
         // The frame is measured from that display's own top-left corner, so the
         // window has to be opened on it: anywhere else that number means
         // somewhere on another screen (#253).
@@ -180,11 +187,12 @@ pub(crate) fn main_window_options(scripted: bool, at: Option<Bounds<Pixels>>, cx
 
 /// The main window, at `at` or else the remembered spot.
 pub(crate) fn open_main_window(scripted: bool, at: Option<Bounds<Pixels>>, cx: &mut App) {
-    let options = devtools::parked(main_window_options(scripted, at, cx), cx);
+    let options = devtools::parked(main_window_options(scripted, at, false, cx), cx);
+    let start_maximized = matches!(options.window_bounds, Some(WindowBounds::Maximized(_)));
     cx.open_window(options, |window, cx| {
         devtools::start(window, cx);
         selftest::start(window, cx);
-        cx.new(|cx| app::Workspace::new(window, cx))
+        cx.new(|cx| { let mut w = app::Workspace::new(window, cx); w.expect_maximized(start_maximized); w })
     })
     .expect("open window");
 }
@@ -193,10 +201,11 @@ pub(crate) fn open_main_window(scripted: bool, at: Option<Bounds<Pixels>>, cx: &
 /// window of its own and this one closes, so opening a file from the Finder brings up that file
 /// alone (#523).
 pub(crate) fn open_main_window_for_files(scripted: bool, cx: &mut App) {
-    let options = devtools::parked(WindowOptions { show: false, focus: false, ..main_window_options(scripted, None, cx) }, cx);
+    let options = devtools::parked(WindowOptions { show: false, focus: false, ..main_window_options(scripted, None, true, cx) }, cx);
+    let start_maximized = matches!(options.window_bounds, Some(WindowBounds::Maximized(_)));
     cx.open_window(options, |window, cx| {
         devtools::start(window, cx);
-        cx.new(|cx| { let mut w = app::Workspace::new(window, cx); w.for_files = true; w })
+        cx.new(|cx| { let mut w = app::Workspace::new(window, cx); w.for_files = true; w.expect_maximized(start_maximized); w })
     })
     .expect("open window");
 }

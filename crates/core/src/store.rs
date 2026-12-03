@@ -287,6 +287,18 @@ pub struct Settings {
     pub window_origin: Option<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_display: Option<String>,
+    /// Main window maximized state; `None` before any state was saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_maximized: Option<bool>,
+    /// Standalone local Markdown file window geometry and maximized state (this computer's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_file_window_size: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_file_window_origin: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_file_window_display: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_file_window_maximized: Option<bool>,
     /// 阅读位置: the list offset each document was left at, so switching back
     /// returns to the same place. Kept out of `index.json`: it is window
     /// state, not document metadata.
@@ -698,6 +710,16 @@ struct Local {
     window_origin: Option<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     window_display: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window_maximized: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_file_window_size: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_file_window_origin: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_file_window_display: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_file_window_maximized: Option<bool>,
 }
 
 /// The default library's folder, in the user's Documents (`Store::default_in`).
@@ -1133,7 +1155,10 @@ impl Store {
             let legacy = Self::legacy_dir();
             let local: Local = reread(&local_file_for(&legacy, &library_key(&legacy))).unwrap_or_default();
             let mut s: Settings = reread(&d.join("settings.json")).unwrap_or_default();
-            (s.window_size, s.window_origin, s.window_display, s.quick_note_size) = (local.window_size, local.window_origin, local.window_display, local.quick_note_size.or(s.quick_note_size));
+            (s.window_size, s.window_origin, s.window_display, s.window_maximized, s.quick_note_size) =
+                (local.window_size, local.window_origin, local.window_display, local.window_maximized, local.quick_note_size.or(s.quick_note_size));
+            (s.local_file_window_size, s.local_file_window_origin, s.local_file_window_display, s.local_file_window_maximized) =
+                (local.local_file_window_size, local.local_file_window_origin, local.local_file_window_display, local.local_file_window_maximized);
             if let Ok(b) = serde_json::to_vec_pretty(&s) { let _ = write_atomic(&d.join("settings.json"), &b); }
         }
         d
@@ -2294,7 +2319,7 @@ impl Store {
             library_dir: Some(&self.top_dir), base: base.as_deref(), name: name.as_deref(), copied: copied.get(id), original: disk,
             wiki: wiki.as_ref().map(|(d, v)| (d.as_path(), Some(v.as_path()))), dir, mentions, attach: attach.as_ref(), ..Default::default()
         });
-        let bom = if disk.is_some_and(|d| d.starts_with('\u{feff}')) { "\u{feff}" } else { "" };
+        let bom = if disk.is_some_and(|d| d.starts_with('\u{feff}')) && !out.text.starts_with('\u{feff}') { "\u{feff}" } else { "" };
         (format!("{bom}{}", out.text), out.files)
     }
 
@@ -4213,7 +4238,12 @@ impl Store {
         s.window_origin = local.window_origin;
         s.window_display = local.window_display;
         s.window_size = local.window_size;
+        s.window_maximized = local.window_maximized;
         s.quick_note_size = local.quick_note_size;
+        s.local_file_window_size = local.local_file_window_size;
+        s.local_file_window_origin = local.local_file_window_origin;
+        s.local_file_window_display = local.local_file_window_display;
+        s.local_file_window_maximized = local.local_file_window_maximized;
         if self.v5 {
             // The top-level folder's own (D5): in the devices' files, the latest of each.
             let m = self.merged.borrow();
@@ -4229,7 +4259,10 @@ impl Store {
         let mut local = self.read_local();
         local.window_origin = s.window_origin;
         local.window_display.clone_from(&s.window_display);
-        (local.window_size, local.quick_note_size) = (s.window_size, s.quick_note_size);
+        (local.window_size, local.window_maximized, local.quick_note_size) = (s.window_size, s.window_maximized, s.quick_note_size);
+        local.local_file_window_origin = s.local_file_window_origin;
+        local.local_file_window_display.clone_from(&s.local_file_window_display);
+        (local.local_file_window_size, local.local_file_window_maximized) = (s.local_file_window_size, s.local_file_window_maximized);
         self.save_local(&local)?;
         if self.v5 {
             let was = self.settings();
@@ -4244,7 +4277,11 @@ impl Store {
             meta::commit_over(&self.top_dir, &self.me, &self.clock, &mut self.merged.borrow_mut(), changes, &mut vec![])?;
             return Ok(())
         }
-        let shared = Settings { window_origin: None, window_display: None, window_size: None, quick_note_size: None, ..s.clone() };
+        let shared = Settings {
+            window_origin: None, window_display: None, window_size: None, window_maximized: None, quick_note_size: None,
+            local_file_window_origin: None, local_file_window_display: None, local_file_window_size: None, local_file_window_maximized: None,
+            ..s.clone()
+        };
         crate::vfs::create_dir_all(self.internal())?;
         write_atomic(&self.internal().join("settings.json"), &serde_json::to_vec_pretty(&shared)?)
     }
@@ -5001,7 +5038,7 @@ mod tests {
             let asset = Store::assets_in(s.top_dir()).join("pasted.png");
             crate::vfs::create_dir_all(asset.parent().unwrap()).unwrap();
             crate::vfs::write(&asset, b"png").unwrap();
-            doc.blocks.push(crate::model::Block::new(crate::model::BlockKind::Image { src_kind: "src".into(), src: asset.to_string_lossy().into_owned(), width: None, height: None, caption: None, crop: None }, Default::default()));
+            doc.blocks.push(crate::model::Block::new(crate::model::BlockKind::Image { src_kind: "src".into(), src: asset.to_string_lossy().into_owned(), width: None, height: None, caption: None, link: None, crop: None }, Default::default()));
             s.save(&id, &doc).unwrap();
             let text = crate::vfs::read_to_string(&file).unwrap();
             let want = if id == local {
@@ -5300,7 +5337,7 @@ mod tests {
         crate::vfs::write(dir.join("Plan.assets/Plan-1.png"), b"old").unwrap();
         let id = s.open_local(&file).unwrap();
         let mut d = s.load_for_edit(&id, false).unwrap();
-        let image = |src: &std::path::Path| crate::model::Block::new(crate::model::BlockKind::Image { src_kind: "src".into(), src: src.to_string_lossy().into(), width: None, height: None, caption: None, crop: None }, Default::default());
+        let image = |src: &std::path::Path| crate::model::Block::new(crate::model::BlockKind::Image { src_kind: "src".into(), src: src.to_string_lossy().into(), width: None, height: None, caption: None, link: None, crop: None }, Default::default());
         d.blocks.push(image(&pasted));
         d.blocks.push(image(&picked));
         s.save(&id, &d).unwrap();
@@ -8152,7 +8189,7 @@ mod tests {
         let page = by_rel("Notes/Page.md", &s);
         let mut doc = s.load(&page).unwrap();
         use crate::model::{Align, Block, BlockKind, RichText};
-        let img = |src: &Path| { let mut b = Block::new(BlockKind::Image { src_kind: "src".into(), src: src.to_string_lossy().into_owned(), width: None, height: None, caption: None, crop: None }, RichText::default()); b.align = Align::Center; b };
+        let img = |src: &Path| { let mut b = Block::new(BlockKind::Image { src_kind: "src".into(), src: src.to_string_lossy().into_owned(), width: None, height: None, caption: None, crop: None, link: None }, RichText::default()); b.align = Align::Center; b };
         doc.blocks.push(img(&pasted));
         doc.blocks.push(img(&named));
         s.save(&page, &doc).unwrap();
@@ -8854,7 +8891,7 @@ mod tests {
         let lib = Lib::new("absolute-assets");
         let mut old = Old::new(&lib, 3);
         let abs = |rel: &str| lib.0.join(rel).to_string_lossy().into_owned();
-        let image = |src: String| Block::new(BlockKind::Image { src_kind: "src".into(), src, width: None, height: None, caption: None, crop: None }, RichText::default());
+        let image = |src: String| Block::new(BlockKind::Image { src_kind: "src".into(), src, width: None, height: None, caption: None, link: None, crop: None }, RichText::default());
         let moved = crate::vfs::temp_dir().join("elsewhere/Quiet.md/assets/p.png").to_string_lossy().into_owned();
         let d = Document { title: RichText::plain("图"), blocks: vec![
             image(abs("assets/p.png")),

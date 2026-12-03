@@ -206,8 +206,7 @@ impl<H: Http> SyncRemote for GitHub<H> {
         // A redirect to codeload, which curl follows (without the token: it is in the new address).
         let r = self.send("GET", &format!("tarball/{commit}"), None)?;
         if r.status != 200 { return Err(status_error(&r)) }
-        let tar = super::tar::gunzip(&r.body).map_err(|e| Error::Other(format!("tarball: {e}")))?;
-        super::tar::files(&tar).map_err(|e| Error::Other(format!("tarball: {e}")))
+        super::tar::files(&r.body).map_err(|e| Error::Other(format!("tarball: {e}")))
     }
 
     fn commit(&self, branch: &str, parent: Option<&str>, changes: &[(String, Option<Vec<u8>>)], message: &str) -> Result<Sha> {

@@ -72,23 +72,10 @@ fn rim_hover() -> Hsla {
     theme::ca(craft::N1000, 0.16)
 }
 
-/// (y, m, d) of a day number (days since 1970-01-01).
-pub(super) fn from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
-}
+pub(super) use crate::time::from_days;
 
 fn parse_date(s: &str) -> Option<(i64, u32, u32)> {
-    let mut it = s.split('-').map(|p| p.parse::<i64>().ok());
-    let (y, m, d) = (it.next()??, it.next()??, it.next()??);
-    ((1..=12).contains(&m) && d >= 1 && d <= crate::time::days_in_month(y, m as u32) as i64).then_some((y, m as u32, d as u32))
+    crate::time::parse_ymd(s)
 }
 
 fn parse_time(s: &str) -> Option<(u32, u32)> {

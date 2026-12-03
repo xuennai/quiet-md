@@ -33,8 +33,7 @@ use super::text_measure::{Font, Measure, get_line_height, get_line_height_in_px,
 use super::text_wrapping::wrap_text;
 use super::types::{Element, FileData, TextAlign, VerticalAlign};
 use super::utils::{ElementsMap, array_to_map, get_grid_point};
-use html5ever::tendril::TendrilSink;
-use markup5ever_rcdom::{Handle, NodeData, RcDom};
+use markup5ever_rcdom::{Handle, NodeData};
 use rustc_hash::FxHashSet;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -120,11 +119,7 @@ pub struct ClipboardData {
 /// `parseHTMLTree` over the HTML's body: trimmed text nodes and `http`
 /// image sources, in document order.
 pub fn parse_html_mixed_content(html: &str) -> Vec<MixedItem> {
-    let Ok(dom) = html5ever::parse_document(RcDom::default(), Default::default()).from_utf8().read_from(&mut html.as_bytes()) else { return vec![] };
-    fn find(n: &Handle, tag: &str) -> Option<Handle> {
-        if let NodeData::Element { name, .. } = &n.data && &*name.local == tag { return Some(n.clone()); }
-        n.children.borrow().iter().find_map(|c| find(c, tag))
-    }
+    let Some((_dom, body)) = crate::paste::html_document_and_body(html) else { return vec![] };
     fn walk(n: &Handle, out: &mut Vec<MixedItem>) {
         for c in n.children.borrow().iter() {
             match &c.data {
@@ -136,7 +131,6 @@ pub fn parse_html_mixed_content(html: &str) -> Vec<MixedItem> {
             }
         }
     }
-    let body = find(&dom.document, "body").unwrap_or_else(|| dom.document.clone());
     let mut out = vec![];
     walk(&body, &mut out);
     out

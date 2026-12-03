@@ -1,0 +1,29 @@
+name: Build packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Package to build
+        required: true
+        type: choice
+        default: windows-x64
+        options:
+          - windows-x64
+          - linux-x64
+          - macos-arm64
+          - macos-intel
+          - all
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.platform == 'all' && '["windows-x64","linux-x64","macos-arm64","macos-intel"]' || format('["{0}"]', inputs.platform)) }}
+    uses: ./.github/workflows/build.yml
+    with:
+      platform: ${{ matrix.platform }}

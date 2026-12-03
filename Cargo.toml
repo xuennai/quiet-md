@@ -47,7 +47,7 @@ html5ever = "0.27"
 markup5ever_rcdom = "0.3"
 base64 = "0.22"
 # the board's 复制为 PNG rasterizes its SVG (the same resvg GPUI draws SVGs with)
-resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
 # the board's Xiaolai font is stored deflated (src/board/fonts.rs)
 miniz_oxide = "0.9"
 # 设置's font lists read what each installed family is (src/font_classes.rs)
@@ -66,6 +66,9 @@ vello_cpu = { version = "=0.3.0", default-features = false, features = ["std", "
 # Mermaid code blocks drawn as diagrams (src/mermaid.rs), vendored (vendor/pele-rs/README.md):
 # the 13 diagram types Quiet drew before 0.2.0, each a feature of its own.
 pele-rs = { path = "vendor/pele-rs", default-features = false, features = ["flowchart", "sequence", "class", "state", "er", "gantt", "pie", "mindmap", "journey", "timeline", "git", "quadrantchart", "xychart"] }
+# Code block syntax highlighting (src/highlight.rs): Sublime Text grammars via syntect
+# (pure-Rust fancy-regex engine, works across desktop and wasm32).
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
 
 # The web build (wasm32, a live demo for the site) runs single-threaded on stable.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

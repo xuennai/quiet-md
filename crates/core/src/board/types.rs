@@ -17,6 +17,7 @@ macro_rules! str_enum {
         }
     };
 }
+pub(super) use str_enum;
 
 str_enum!(FillStyle { Hachure = "hachure", CrossHatch = "cross-hatch", Solid = "solid", Zigzag = "zigzag" });
 str_enum!(StrokeStyle { Solid = "solid", Dashed = "dashed", Dotted = "dotted" });

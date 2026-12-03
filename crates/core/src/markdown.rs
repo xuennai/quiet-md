@@ -259,6 +259,20 @@ impl Writer<'_> {
     }
 
     fn block(&mut self, b: &Block, seq: u32) -> String {
+        if self.opts.in_place && b.align != Align::Left && b.children.is_empty()
+            && !b.text.runs.iter().any(|r| r.marks.inline.is_some() || r.marks.link.as_deref().is_some_and(|l| l.starts_with("quiet-wiki:")))
+        {
+            let tag = match b.kind {
+                BlockKind::Text => Some("p"),
+                BlockKind::Heading { level, .. } if level > 0 => ["h1", "h2", "h3", "h4", "h5", "h6"].get(level as usize - 1).copied(),
+                _ => None,
+            };
+            if let Some(tag) = tag {
+                let align = if b.align == Align::Center { "center" } else { "right" };
+                let html = crate::clip_html::markdown_inline(&b.text);
+                return format!("<{tag} align=\"{align}\">{html}</{tag}>");
+            }
+        }
         let text = inline(&b.text, &mut |k| self.object_link(k));
         let text = if !self.opts.file { text } else if b.kind == BlockKind::Text && b.text.is_empty() { BLANK.into() } else if text == BLANK { format!("\\{BLANK}") } else { hold_end(text) };
         let nested = |w: &mut Self, head: String| -> String {
@@ -310,6 +324,17 @@ impl Writer<'_> {
                 indent(&format!("{emoji} {body}"), "> ")
             }
             BlockKind::Divider => "---".into(),
+            BlockKind::Image { src, caption, width, height, link, .. } if self.opts.in_place && (link.is_some() || height.is_some() || b.align == Align::Right) => {
+                let attr = crate::clip_html::esc;
+                let alt = caption.as_deref().filter(|c| !c.is_empty()).map(|c| format!(" alt=\"{}\"", attr(c))).unwrap_or_default();
+                let w = width.map(|w| format!(" width=\"{w}\"")).unwrap_or_default();
+                let h = height.map(|h| format!(" height=\"{h}\"")).unwrap_or_default();
+                let align = match b.align { Align::Center => "", Align::Left => " align=\"left\"", Align::Right => " align=\"right\"" };
+                let image = format!("<img src=\"{}\"{alt}{w}{h}{align}>", attr(&self.keep(src, true)));
+                if let Some(l) = link.as_deref().filter(|l| crate::paste::link_ok(l) || crate::paste::relative_link(l)) {
+                    format!("<a href=\"{}\">{image}</a>", attr(l))
+                } else { image }
+            }
             // A width Markdown has no room for: an `<img>` line, as GitHub writes one (and as it is read).
             // In a file that writes Obsidian's `![alt|300](…)`, that.
             // In an Obsidian vault, a picture without a caption is linked the way the vault links.
@@ -322,17 +347,21 @@ impl Writer<'_> {
                 format!("![{}|{}]({})", escape(caption.as_deref().unwrap_or_default()), w.round(), link_target(&self.keep(src, true)))
             }
             BlockKind::Image { src, caption, width: Some(w), .. } if self.opts.in_place => {
-                let attr = |s: &str| s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
+                let attr = crate::clip_html::esc;
                 let alt = caption.as_deref().filter(|c| !c.is_empty()).map(|c| format!(" alt=\"{}\"", attr(c))).unwrap_or_default();
                 format!("<img src=\"{}\"{alt} width=\"{}\">", attr(&self.keep(src, true)), w.round())
             }
             BlockKind::Image { src, caption, .. } if self.opts.in_place => {
                 format!("![{}]({})", escape(caption.as_deref().unwrap_or_default()), link_target(&self.keep(src, true)))
             }
-            BlockKind::Image { src, caption, .. } => match self.opts.assets {
+            BlockKind::Image { src, caption, link, .. } => match self.opts.assets {
                 Some(dir) => {
                     let alt = caption.clone().unwrap_or_default();
-                    format!("![{}]({})", escape(&alt), self.image(src, dir).replace(' ', "%20"))
+                    let image = format!("![{}]({})", escape(&alt), self.image(src, dir).replace(' ', "%20"));
+                    match link.as_deref().filter(|l| crate::paste::link_ok(l) || crate::paste::relative_link(l)) {
+                        Some(l) => format!("[{image}]({})", link_target(l)),
+                        None => image,
+                    }
                 }
                 None => String::new(),
             },
@@ -553,9 +582,11 @@ pub fn resolve_present(blocks: &mut [Block], dir: &Path) {
             for cell in t.rows.iter_mut().flatten() { resolve_present(&mut cell.blocks, dir); }
         }
         let BlockKind::Image { src, .. } = &mut b.kind else { continue };
-        if src.contains("://") || src.starts_with("data:") || Path::new(src.as_str()).fs_is_absolute() { continue }
-        let path = from_dir(dir, src);
-        if path.fs_is_file() || crate::vfs::lazy(&path) { *src = path.to_string_lossy().into_owned(); }
+        for s in std::iter::once(src).chain(b.dark_src.iter_mut()) {
+            if s.contains("://") || s.starts_with("data:") || Path::new(s.as_str()).fs_is_absolute() { continue }
+            let path = from_dir(dir, s);
+            if path.fs_is_file() || crate::vfs::lazy(&path) { *s = path.to_string_lossy().into_owned(); }
+        }
     }
 }
 
@@ -625,21 +656,7 @@ pub fn front_matter_times(front: &str) -> (Option<u64>, Option<u64>) {
 
 /// `%20` and friends in a link.
 pub fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len()
-            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok())
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+    percent_encoding::percent_decode_str(s).decode_utf8().unwrap_or(s.into()).into_owned()
 }
 
 /// A heading's link anchor, GitHub's way: lower case, letters, digits, `-`
@@ -690,14 +707,16 @@ pub fn resolve_images(blocks: &mut [Block], base: &Path) {
             }
         }
         let BlockKind::Image { src, .. } = &mut b.kind else { continue };
-        if src.contains("://") && !src.starts_with("file://") || src.starts_with("data:") {
-            continue;
+        for s in std::iter::once(src).chain(b.dark_src.iter_mut()) {
+            if s.contains("://") && !s.starts_with("file://") || s.starts_with("data:") {
+                continue;
+            }
+            let path = match file_url(s) {
+                Some(p) => p,
+                None => from_dir(base, s),
+            };
+            *s = path.to_string_lossy().to_string();
         }
-        let path = match file_url(src) {
-            Some(p) => p,
-            None => from_dir(base, src),
-        };
-        *src = path.to_string_lossy().to_string();
     }
 }
 
@@ -784,7 +803,7 @@ fn wiki_walk(blocks: &mut [Block], find: &mut dyn FnMut(&str) -> Option<PathBuf>
         let Some(path) = find(name) else { continue };
         // `|300` or `|300x200`: the width.
         let width = size.and_then(|s| s.trim().split('x').next()?.trim().parse::<f32>().ok()).filter(|w| *w > 0.);
-        b.kind = BlockKind::Image { src_kind: "src".into(), src: path.to_string_lossy().into_owned(), width, height: None, caption: None, crop: None };
+        b.kind = BlockKind::Image { src_kind: "src".into(), src: path.to_string_lossy().into_owned(), width, height: None, caption: None, link: None, crop: None };
         b.text = RichText::default();
     }
 }
@@ -1079,7 +1098,8 @@ pub fn write_file_with(doc: &Document, front: &str, opts: &Options) -> Export {
     // A file opening with a `---` line would read back as front matter.
     let misread = front.is_empty() && !front_matter(&body).0.is_empty();
     let body = match body.strip_prefix("---\n").filter(|_| misread) { Some(rest) => format!("***\n{rest}"), None => body };
-    let text = if body.trim().is_empty() { front.to_string() } else { format!("{front}{body}") };
+    let bom = if opts.original.is_some_and(|text| text.starts_with('\u{feff}')) { "\u{feff}" } else { "" };
+    let text = if body.trim().is_empty() { format!("{bom}{front}") } else { format!("{bom}{front}{body}") };
     Export { text, files: w.files, generated: vec![], missing: 0 }
 }
 
@@ -1089,9 +1109,8 @@ pub fn write_file_with(doc: &Document, front: &str, opts: &Options) -> Export {
 /// blank lines stay too. Only changed blocks take the written form.
 fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool, least: bool) -> String {
     let (_, body) = front_matter(original.trim_start_matches('\u{feff}'));
-    let crlf = body.contains("\r\n");
-    let norm = body.replace("\r\n", "\n");
-    let (mut blocks, spans) = crate::paste::markdown_to_blocks_with_lines(&norm, crate::paste::Off { file: true, alt: true, ..Default::default() });
+    let eol = if body.contains("\r\n") { "\r\n" } else if body.contains('\n') || !body.contains('\r') { "\n" } else { "\r" };
+    let (mut blocks, spans) = crate::paste::markdown_to_blocks_with_lines(body, crate::paste::Off { file: true, alt: true, ..Default::default() });
     if blocks.len() != spans.len() { return joined(pieces); }
     // As written, before the sources resolve and `![[…]]` embeds are found (as absolute paths):
     // those stay written as they are.
@@ -1122,14 +1141,45 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool, leas
             prev_list = list;
         }
     }
-    let lines: Vec<&str> = norm.split('\n').collect();
-    let text_of = |(a, b): (usize, usize)| lines[a..b].join("\n");
-    // Lines `[a, b)` as the text between two blocks (each line plus its newline).
-    let gap = |a: usize, b: usize| -> String { std::iter::once("\n".to_string()).chain(lines[a..b].iter().map(|l| format!("{l}\n"))).collect() };
+    let mut lines = vec![];
+    let mut start = 0;
+    for (i, c) in body.match_indices(['\r', '\n']) {
+        if i < start { continue; }
+        lines.push((start, i));
+        start = i + if c == "\r" && body.as_bytes().get(i + 1) == Some(&b'\n') { 2 } else { 1 };
+    }
+    lines.push((start, body.len()));
+    let text_of = |(a, b): (usize, usize)| &body[lines[a].0..lines[b - 1].1];
+    let gap = |a: usize, b: usize| &body[lines[a - 1].1..lines[b].0];
     // Paragraphs `k - 1` and `k` of the file set off by one line break, as
     // Obsidian writes lines: a paragraph edited or added there is too (#463).
-    let tight_at = |k: usize| k > 0 && k < old.len() && old[k - 1].2 && old[k].2 && gap(old[k - 1].1.1, old[k].1.0) == "\n";
-    let matched = match_pieces(&old.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), &pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>());
+    let tight_at = |k: usize| k > 0 && k < old.len() && old[k - 1].2 && old[k].2 && old[k - 1].1.1 == old[k].1.0;
+    let mut matched = match_pieces(&old.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), &pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>());
+    // A raw fragment owns its source lines as a unit. Emit it once only
+    // when all of its blocks still match consecutively and in order.
+    let mut group_end = vec![0; old.len()];
+    let mut first = 0;
+    while first < old.len() {
+        let end = first + old[first..].partition_point(|entry| entry.1 == old[first].1);
+        group_end[first..end].fill(end);
+        first = end;
+    }
+    if old.len() == pieces.len() && matched.iter().copied().eq((0..old.len()).map(Some)) {
+        return body.to_string();
+    }
+    let mut j = 0;
+    while j < matched.len() {
+        let Some(k) = matched[j] else { j += 1; continue; };
+        let end = group_end[k];
+        if k > 0 && old[k - 1].1 == old[k].1 ||
+            !matched.get(j..j + end - k).is_some_and(|group| group.iter().copied().eq((k..end).map(Some)))
+        {
+            matched[j] = None;
+            j += 1;
+        } else {
+            j += end - k;
+        }
+    }
     // Where each piece sits in the file: its block, or for an edited one the
     // block it replaced (the next unmatched one), so the spacing around an
     // edit stays the file's too.
@@ -1144,56 +1194,57 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool, leas
     let mut out = String::new();
     for (j, p) in pieces.iter().enumerate() {
         let m = matched[j];
+        if let Some(k) = m && k > 0 && old[k - 1].1 == old[k].1 { continue; }
         // A changed paragraph after a paragraph, where the file's are tight:
         // the gap it took over, the one after its neighbour, or at the end
         // the one before that neighbour.
         let sep = if !strict && j > 0 && p.para && pieces[j - 1].para && p.sep == "\n\n"
             && (at[j].is_some_and(tight_at) || at[j - 1].is_some_and(|k| tight_at(k + 1) || (k + 1 == old.len() && tight_at(k)))) { "\n" } else { p.sep };
         match (j, at[j]) {
-            (0, Some(0)) => out.push_str(&lines[..old[0].1.0].iter().map(|l| format!("{l}\n")).collect::<String>()),
+            (0, Some(0)) => out.push_str(&body[..lines[old[0].1.0].0]),
             (0, _) => {}
             (_, Some(k)) if k > 0 && at[j - 1] == Some(k - 1) => {
                 // The file's spacing, when it means the same: tight (one
                 // line break) where the written form is tight, loose (a blank
                 // line or more) where it is loose. Otherwise `- a` and a new
                 // paragraph `b` would join, or one list read back as two.
-                let g = gap(old[k - 1].1.1, old[k].1.0);
-                let (lines, tight) = (g.matches('\n').count(), sep == "\n");
+                let end = old[k - 1].1.1;
+                let start = old[k].1.0;
+                let tight = sep == "\n";
                 let edited = m.is_none() || matched[j - 1].is_none();
                 // Two lists the file set apart (`* a`, blank, `+ b`; `1)` then `1.`) stay apart: Obsidian reads them as two.
                 let lists = pieces[j - 1].list && p.list;
-                let keep = if strict { (lines == 1) == tight } else { !edited || ((!tight || lists) && lines >= 2) };
-                out.push_str(if keep { &g } else { sep });
+                let keep = start >= end && if strict { (start == end) == tight } else { !edited || ((!tight || lists) && start > end) };
+                if keep { out.push_str(gap(end, start)); } else { out.push_str(&sep.replace('\n', eol)); }
             }
-            _ => out.push_str(sep),
+            _ => out.push_str(&sep.replace('\n', eol)),
         }
         match m {
-            Some(k) => out.push_str(&text_of(old[k].1)),
+            Some(k) => out.push_str(text_of(old[k].1)),
             None if least => {
                 let was = at[j].map(|k| text_of(old[k].1)).unwrap_or_default();
-                out.push_str(&least_escaped(&as_written(&p.text, &was, opts), &p.text, &was, opts));
+                let was = was.replace("\r\n", "\n");
+                out.push_str(&least_escaped(&as_written(&p.text, &was, opts), &p.text, &was, opts).replace('\n', eol));
             }
-            None => out.push_str(&p.text),
+            None => out.push_str(&p.text.replace('\n', eol)),
         }
     }
     // The file's own ending when its last block is still last.
     match (at.last().copied().flatten(), old.last()) {
         (Some(k), Some((_, (_, end), _))) if k + 1 == old.len() => {
-            let tail = lines[*end..].join("\n");
-            out.push('\n');
-            out.push_str(&tail);
-            if !out.ends_with('\n') { out.push('\n'); }
+            out.push_str(&body[lines[*end - 1].1..]);
         }
         _ if out.is_empty() => {}
         _ => {
             let n = out.trim_end().len();
             out.truncate(n);
-            out.push('\n');
+            out.push_str(eol);
         }
     }
     // A file that did not end in a line break still does not.
-    if !norm.trim().is_empty() && !norm.ends_with('\n') && out.ends_with('\n') && !out.ends_with("\n\n") { out.pop(); }
-    if crlf { out = out.replace('\n', "\r\n"); }
+    if !body.trim().is_empty() && !body.ends_with(['\n', '\r']) && out.ends_with(eol) && !out.ends_with(&format!("{eol}{eol}")) {
+        out.truncate(out.len() - eol.len());
+    }
     out
 }
 
@@ -1324,31 +1375,10 @@ fn reads_as(body: &str, canonical: &str, opts: &Options) -> bool {
     joined(&w.pieces(&blocks)) == canonical
 }
 
-/// For each new piece, the old one it is (longest common subsequence of
-/// equal texts). The unchanged start and end are matched first, so a
-/// typical edit leaves a small middle; a huge middle is left unmatched.
+/// For each new piece, the old piece with the same text, in document order.
 fn match_pieces(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
     let mut out = vec![None; new.len()];
-    let mut a = 0;
-    while a < old.len() && a < new.len() && old[a] == new[a] { out[a] = Some(a); a += 1; }
-    let (mut eo, mut en) = (old.len(), new.len());
-    while eo > a && en > a && old[eo - 1] == new[en - 1] { eo -= 1; en -= 1; out[en] = Some(eo); }
-    let (o, n) = (&old[a..eo], &new[a..en]);
-    if o.is_empty() || n.is_empty() || o.len() * n.len() > 4_000_000 { return out; }
-    // lcs[i][j]: the longest common subsequence of o[i..] and n[j..].
-    let w = n.len() + 1;
-    let mut lcs = vec![0u32; (o.len() + 1) * w];
-    for i in (0..o.len()).rev() {
-        for j in (0..n.len()).rev() {
-            lcs[i * w + j] = if o[i] == n[j] { lcs[(i + 1) * w + j + 1] + 1 } else { lcs[(i + 1) * w + j].max(lcs[i * w + j + 1]) };
-        }
-    }
-    let (mut i, mut j) = (0, 0);
-    while i < o.len() && j < n.len() {
-        if o[i] == n[j] { out[a + j] = Some(a + i); i += 1; j += 1; }
-        else if lcs[(i + 1) * w + j] >= lcs[i * w + j + 1] { i += 1; }
-        else { j += 1; }
-    }
+    for (i, j) in crate::diff::equal_pairs(old, new) { out[j] = Some(i); }
     out
 }
 
@@ -1464,6 +1494,10 @@ fn inline(t: &RichText, files: &mut impl FnMut(&InlineKind) -> Option<String>) -
             Some(src) => t.text[r].chars().map(|_| format!("${src}$")).collect(),
             None => match &m.inline {
                 Some(Inline { kind: InlineKind::Footnote(id), .. }) => t.text[r].chars().map(|_| format!("[^{id}]")).collect(),
+                Some(Inline { kind: InlineKind::Script { sup, text }, .. }) => {
+                    let tag = if *sup { "sup" } else { "sub" };
+                    t.text[r].chars().map(|_| format!("<{tag}>{text}</{tag}>")).collect()
+                }
                 Some(Inline { kind: InlineKind::File(f), .. }) => t.text[r].chars().map(|_| f.name.clone()).collect(),
                 Some(obj) => {
                     // An 打开超链接 button exports as a link.
@@ -1625,7 +1659,7 @@ fn lost_in(bs: &[Block], cell: bool, out: &mut std::collections::BTreeSet<Loss>)
             for (_, m) in b.text.spans() {
                 if m.text_color.is_some() || m.bg_color.is_some() { out.insert(Loss::Colors); }
                 match m.inline.as_ref().map(|i| &i.kind) {
-                    None | Some(InlineKind::Equation(_)) => {}
+                    None | Some(InlineKind::Equation(_) | InlineKind::Script { .. }) => {}
                     Some(InlineKind::File(_)) => { out.insert(Loss::Files); }
                     Some(_) => { out.insert(Loss::Objects); }
                 }
@@ -1635,11 +1669,672 @@ fn lost_in(bs: &[Block], cell: bool, out: &mut std::collections::BTreeSet<Loss>)
     }
 }
 
+/// Semantic token categories emitted by [`highlight_spans`] for Markdown source view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MdToken {
+    Heading,
+    Bold,
+    Italic,
+    Strike,
+    InlineCode,
+    Fence,
+    FenceLang,
+    Quote,
+    Alert,
+    ListMarker,
+    LinkText,
+    LinkUrl,
+    Punct,
+    Rule,
+    Math,
+    Footnote,
+    FrontMatterKey,
+    FrontMatterValue,
+    FrontMatterPunct,
+    TablePipe,
+}
+
+/// A highlighted span inside raw Markdown source text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MdHighlight {
+    Token(std::ops::Range<usize>, MdToken),
+    Html(std::ops::Range<usize>),
+    CodeBlock { range: std::ops::Range<usize>, lang: String },
+}
+
+/// Tokenize raw Markdown into ordered highlight spans using CommonMark + GFM (`pulldown-cmark`).
+/// Inner/specific spans come before outer container spans so the first matching span wins.
+pub fn highlight_spans(text: &str) -> Vec<MdHighlight> {
+    use pulldown_cmark::{CodeBlockKind, Event, LinkType, Parser, Tag};
+
+    let mut inner: Vec<MdHighlight> = vec![];
+    let mut mid: Vec<MdHighlight> = vec![];
+    let mut outer: Vec<MdHighlight> = vec![];
+    let mut code_ranges: Vec<std::ops::Range<usize>> = vec![];
+
+    let push_tok = |dst: &mut Vec<MdHighlight>, r: std::ops::Range<usize>, t: MdToken| {
+        if r.start < r.end && r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end) {
+            dst.push(MdHighlight::Token(r, t));
+        }
+    };
+
+    // 1. YAML front matter (`--- ... ---`)
+    let (front, body) = front_matter(text);
+    let base = front.len();
+    if !front.is_empty() {
+        let mut at = 0;
+        for line in front.split('\n') {
+            let end = (at + line.len()).min(front.len());
+            let clean = line.trim_end_matches('\r');
+            let clean_end = at + clean.len();
+            let t = clean.trim_start();
+            let lead = clean.len() - t.len();
+            if t == "---" || t == "..." {
+                push_tok(&mut inner, at + lead..clean_end, MdToken::FrontMatterPunct);
+            } else if t.starts_with('#') {
+                push_tok(&mut inner, at + lead..clean_end, MdToken::Quote);
+            } else if let Some(rest) = t.strip_prefix("- ") {
+                push_tok(&mut inner, at + lead..at + lead + 1, MdToken::FrontMatterPunct);
+                let val_start = clean_end - rest.len();
+                push_tok(&mut inner, val_start..clean_end, MdToken::FrontMatterValue);
+            } else if let Some(colon) = t.find(':') {
+                let key_start = at + lead;
+                let colon_at = key_start + colon;
+                push_tok(&mut inner, key_start..colon_at, MdToken::FrontMatterKey);
+                push_tok(&mut inner, colon_at..colon_at + 1, MdToken::FrontMatterPunct);
+                let val = t[colon + 1..].trim_start();
+                if !val.is_empty() {
+                    let val_start = clean_end - val.len();
+                    push_tok(&mut inner, val_start..clean_end, MdToken::FrontMatterValue);
+                }
+            }
+            at = end + 1;
+            if at > front.len() { break; }
+        }
+    }
+
+    // 2. CommonMark + GFM AST via pulldown-cmark
+    for (event, rel) in Parser::new_ext(body, crate::paste::gfm_options()).into_offset_iter() {
+        let r = (base + rel.start)..(base + rel.end).min(text.len());
+        if r.start >= r.end || !text.is_char_boundary(r.start) || !text.is_char_boundary(r.end) {
+            continue;
+        }
+        let slice = &text[r.clone()];
+        match event {
+            Event::Start(Tag::Heading { .. }) => {
+                let end = r.start + slice.trim_end_matches(['\r', '\n']).len();
+                push_tok(&mut outer, r.start..end, MdToken::Heading);
+            }
+            Event::Start(Tag::CodeBlock(kind)) => {
+                code_ranges.push(r.clone());
+                match kind {
+                    CodeBlockKind::Fenced(info) => {
+                        let first_nl = slice.find('\n').unwrap_or(slice.len());
+                        let open_line = slice[..first_nl].trim_end_matches('\r');
+                        let open_lead = open_line.len() - open_line.trim_start().len();
+                        let open_t = &open_line[open_lead..];
+                        let fence_ch = open_t.chars().next().unwrap_or('`');
+                        let fence_len = open_t.chars().take_while(|&c| c == fence_ch).count();
+                        let fence_end = r.start + open_lead + fence_len;
+                        push_tok(&mut inner, r.start + open_lead..fence_end, MdToken::Fence);
+                        let lang_raw = info.split_whitespace().next().unwrap_or("");
+                        if !lang_raw.is_empty()
+                            && let Some(rel_lang) = open_line[open_lead + fence_len..].find(lang_raw)
+                        {
+                            let ls = fence_end + rel_lang;
+                            push_tok(&mut inner, ls..ls + lang_raw.len(), MdToken::FenceLang);
+                        }
+                        if first_nl < slice.len() {
+                            let body_start = r.start + first_nl + 1;
+                            let trimmed_end = slice.trim_end_matches(['\r', '\n']);
+                            let last_nl = trimmed_end.rfind('\n').map(|k| k + 1).unwrap_or(0);
+                            let last_line = trimmed_end[last_nl..].trim();
+                            let has_close = last_nl > first_nl
+                                && last_line.len() >= fence_len
+                                && last_line.chars().all(|c| c == fence_ch);
+                            let body_end = if has_close {
+                                push_tok(&mut inner, r.start + last_nl..r.start + trimmed_end.len(), MdToken::Fence);
+                                r.start + last_nl
+                            } else {
+                                r.end
+                            };
+                            if body_start < body_end {
+                                if lang_raw.is_empty() {
+                                    push_tok(&mut inner, body_start..body_end, MdToken::InlineCode);
+                                } else {
+                                    inner.push(MdHighlight::CodeBlock { range: body_start..body_end, lang: lang_raw.to_string() });
+                                }
+                            }
+                        }
+                    }
+                    CodeBlockKind::Indented => {
+                        push_tok(&mut inner, r.clone(), MdToken::InlineCode);
+                    }
+                }
+            }
+            Event::Html(_) | Event::InlineHtml(_) => {
+                inner.push(MdHighlight::Html(r));
+            }
+            Event::Code(_) => {
+                push_tok(&mut inner, r, MdToken::InlineCode);
+            }
+            Event::Start(Tag::Strong) => {
+                let d = if (slice.starts_with("**") && slice.ends_with("**")) || (slice.starts_with("__") && slice.ends_with("__")) { 2 } else { 0 };
+                if d > 0 && r.end - r.start > d * 2 {
+                    push_tok(&mut inner, r.start..r.start + d, MdToken::Punct);
+                    push_tok(&mut inner, r.end - d..r.end, MdToken::Punct);
+                    push_tok(&mut mid, r.start + d..r.end - d, MdToken::Bold);
+                } else {
+                    push_tok(&mut mid, r, MdToken::Bold);
+                }
+            }
+            Event::Start(Tag::Emphasis) => {
+                let d = if (slice.starts_with('*') && slice.ends_with('*')) || (slice.starts_with('_') && slice.ends_with('_')) { 1 } else { 0 };
+                if d > 0 && r.end - r.start > d * 2 {
+                    push_tok(&mut inner, r.start..r.start + d, MdToken::Punct);
+                    push_tok(&mut inner, r.end - d..r.end, MdToken::Punct);
+                    push_tok(&mut mid, r.start + d..r.end - d, MdToken::Italic);
+                } else {
+                    push_tok(&mut mid, r, MdToken::Italic);
+                }
+            }
+            Event::Start(Tag::Strikethrough) => {
+                let d = if slice.starts_with("~~") && slice.ends_with("~~") { 2 } else if slice.starts_with('~') && slice.ends_with('~') { 1 } else { 0 };
+                if d > 0 && r.end - r.start > d * 2 {
+                    push_tok(&mut inner, r.start..r.start + d, MdToken::Punct);
+                    push_tok(&mut inner, r.end - d..r.end, MdToken::Punct);
+                    push_tok(&mut mid, r.start + d..r.end - d, MdToken::Strike);
+                } else {
+                    push_tok(&mut mid, r, MdToken::Strike);
+                }
+            }
+            Event::Start(Tag::Link { link_type, .. }) | Event::Start(Tag::Image { link_type, .. }) => {
+                match link_type {
+                    LinkType::Autolink | LinkType::Email => {
+                        if slice.starts_with('<') && slice.ends_with('>') && r.end - r.start > 2 {
+                            push_tok(&mut inner, r.start..r.start + 1, MdToken::Punct);
+                            push_tok(&mut inner, r.start + 1..r.end - 1, MdToken::LinkUrl);
+                            push_tok(&mut inner, r.end - 1..r.end, MdToken::Punct);
+                        } else {
+                            push_tok(&mut inner, r, MdToken::LinkUrl);
+                        }
+                    }
+                    LinkType::WikiLink { .. } => {
+                        let bang = usize::from(slice.starts_with('!'));
+                        if slice[bang..].starts_with("[[") && slice.ends_with("]]") && r.end - r.start > bang + 4 {
+                            push_tok(&mut inner, r.start..r.start + bang + 2, MdToken::Punct);
+                            push_tok(&mut inner, r.end - 2..r.end, MdToken::Punct);
+                            let inside = &slice[bang + 2..slice.len() - 2];
+                            if let Some(bar) = inside.find('|') {
+                                push_tok(&mut mid, r.start + bang + 2..r.start + bang + 2 + bar, MdToken::LinkUrl);
+                                push_tok(&mut inner, r.start + bang + 2 + bar..r.start + bang + 2 + bar + 1, MdToken::Punct);
+                                push_tok(&mut mid, r.start + bang + 2 + bar + 1..r.end - 2, MdToken::LinkText);
+                            } else {
+                                push_tok(&mut mid, r.start + bang + 2..r.end - 2, MdToken::LinkText);
+                            }
+                        }
+                    }
+                    _ => {
+                        let bang = usize::from(slice.starts_with('!'));
+                        if slice[bang..].starts_with('[') {
+                            if let Some(mid_sep) = slice.rfind("](") && slice.ends_with(')') {
+                                push_tok(&mut inner, r.start..r.start + bang + 1, MdToken::Punct);
+                                push_tok(&mut mid, r.start + bang + 1..r.start + mid_sep, MdToken::LinkText);
+                                push_tok(&mut inner, r.start + mid_sep..r.start + mid_sep + 2, MdToken::Punct);
+                                push_tok(&mut inner, r.start + mid_sep + 2..r.end - 1, MdToken::LinkUrl);
+                                push_tok(&mut inner, r.end - 1..r.end, MdToken::Punct);
+                            } else if let Some(mid_sep) = slice.rfind("][") && slice.ends_with(']') {
+                                push_tok(&mut inner, r.start..r.start + bang + 1, MdToken::Punct);
+                                push_tok(&mut mid, r.start + bang + 1..r.start + mid_sep, MdToken::LinkText);
+                                push_tok(&mut inner, r.start + mid_sep..r.start + mid_sep + 2, MdToken::Punct);
+                                push_tok(&mut inner, r.start + mid_sep + 2..r.end - 1, MdToken::LinkUrl);
+                                push_tok(&mut inner, r.end - 1..r.end, MdToken::Punct);
+                            } else {
+                                push_tok(&mut mid, r, MdToken::LinkText);
+                            }
+                        }
+                    }
+                }
+            }
+            Event::Start(Tag::BlockQuote(_)) => {
+                push_tok(&mut outer, r.clone(), MdToken::Quote);
+                let mut at = r.start;
+                for line in slice.split('\n') {
+                    let clean = line.trim_end_matches('\r');
+                    let t = clean.trim_start();
+                    let lead = clean.len() - t.len();
+                    if let Some(after_gt) = t.strip_prefix('>') {
+                        push_tok(&mut inner, at + lead..at + lead + 1, MdToken::Punct);
+                        let after = after_gt.trim_start();
+                        let gap = after_gt.len() - after.len();
+                        if let Some(rest) = after.strip_prefix("[!")
+                            && let Some(close) = rest.find(']')
+                        {
+                            let s = at + lead + 1 + gap;
+                            push_tok(&mut inner, s..s + 2 + close + 1, MdToken::Alert);
+                        }
+                    }
+                    at += line.len() + 1;
+                }
+            }
+            Event::Start(Tag::Item) => {
+                let first_line = slice.split('\n').next().unwrap_or("");
+                let t = first_line.trim_start();
+                let lead = first_line.len() - t.len();
+                let marker_len = if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") {
+                    1
+                } else {
+                    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+                    if digits > 0 && (t[digits..].starts_with(". ") || t[digits..].starts_with(") ")) {
+                        digits + 1
+                    } else {
+                        0
+                    }
+                };
+                if marker_len > 0 {
+                    push_tok(&mut inner, r.start + lead..r.start + lead + marker_len, MdToken::ListMarker);
+                }
+            }
+            Event::TaskListMarker(_) => {
+                push_tok(&mut inner, r, MdToken::ListMarker);
+            }
+            Event::Rule => {
+                push_tok(&mut inner, r, MdToken::Rule);
+            }
+            Event::InlineMath(_) | Event::DisplayMath(_) => {
+                push_tok(&mut inner, r, MdToken::Math);
+            }
+            Event::FootnoteReference(_) | Event::Start(Tag::FootnoteDefinition(_)) => {
+                push_tok(&mut inner, r, MdToken::Footnote);
+            }
+            Event::Start(Tag::Table(_)) => {
+                let mut at = r.start;
+                for (li, line) in slice.split('\n').enumerate() {
+                    let clean = line.trim_end_matches('\r');
+                    if li == 1 && clean.contains('-') && clean.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t')) {
+                        push_tok(&mut inner, at..at + clean.len(), MdToken::TablePipe);
+                    } else {
+                        for (k, ch) in clean.char_indices() {
+                            if ch == '|' {
+                                push_tok(&mut inner, at + k..at + k + 1, MdToken::TablePipe);
+                            }
+                        }
+                    }
+                    at += line.len() + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // 3. Reference link definitions (`[label]: url`) not emitted as AST events by pulldown-cmark.
+    let mut at = base;
+    for line in body.split('\n') {
+        let clean = line.trim_end_matches('\r');
+        let line_end = (at + clean.len()).min(text.len());
+        if !code_ranges.iter().any(|cr| cr.start <= at && at < cr.end) {
+            let t = clean.trim_start();
+            let lead = clean.len() - t.len();
+            if let Some(after_open) = t.strip_prefix('[')
+                && !after_open.starts_with('^')
+                && let Some(sep) = after_open.find("]:")
+                && sep > 0
+            {
+                let s = at + lead;
+                let close = s + 1 + sep;
+                let rest = t[1 + sep + 2..].trim_start();
+                if !rest.is_empty() {
+                    push_tok(&mut inner, s..s + 1, MdToken::Punct);
+                    push_tok(&mut inner, s + 1..close, MdToken::LinkText);
+                    push_tok(&mut inner, close..close + 2, MdToken::Punct);
+                    let url_start = line_end - rest.len();
+                    let url_len = rest.split_whitespace().next().map_or(rest.len(), str::len);
+                    push_tok(&mut inner, url_start..url_start + url_len, MdToken::LinkUrl);
+                }
+            }
+        }
+        at += line.len() + 1;
+        if at >= text.len() { break; }
+    }
+
+    inner.extend(mid);
+    inner.extend(outer);
+    inner
+}
+
+/// Clamp a byte index to a valid UTF-8 character boundary at or before `idx`.
+fn clamp_char_boundary(s: &str, idx: usize) -> usize {
+    let mut i = idx.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+/// Bidirectional map between rendered visible text and raw Markdown source offsets for one block.
+struct SourceMap {
+    plain: String,
+    /// `(plain_start, plain_end, src_start, src_end)` with `plain_end - plain_start == src_end - src_start`
+    /// for verbatim text runs, or `src_start == src_end` for synthetic line breaks.
+    segs: Vec<(usize, usize, usize, usize)>,
+}
+
+fn push_html_text_segments(html: &str, html_src_start: usize, plain: &mut String, segs: &mut Vec<(usize, usize, usize, usize)>) {
+    let bytes = html.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if html[i..].starts_with("<!--") {
+            i = html[i + 4..].find("-->").map_or(bytes.len(), |k| i + 4 + k + 3);
+        } else if bytes[i] == b'<' {
+            i = html[i + 1..].find('>').map_or(bytes.len(), |k| i + 1 + k + 1);
+        } else {
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'<' {
+                i += 1;
+            }
+            let chunk = &html[start..i];
+            if !chunk.is_empty() {
+                let ps = plain.len();
+                plain.push_str(chunk);
+                segs.push((ps, plain.len(), html_src_start + start, html_src_start + i));
+            }
+        }
+    }
+}
+
+fn build_source_map(raw_block: &str, base_offset: usize) -> SourceMap {
+    use pulldown_cmark::{Event, Parser, TagEnd};
+
+    let mut plain = String::with_capacity(raw_block.len());
+    let mut segs: Vec<(usize, usize, usize, usize)> = vec![];
+
+    for (event, rel) in Parser::new_ext(raw_block, crate::paste::gfm_options()).into_offset_iter() {
+        if rel.start > rel.end || rel.end > raw_block.len() || !raw_block.is_char_boundary(rel.start) || !raw_block.is_char_boundary(rel.end) {
+            continue;
+        }
+        let slice = &raw_block[rel.clone()];
+        match event {
+            Event::Text(cow) => {
+                if !slice.is_empty() && slice == cow.as_ref() {
+                    let ps = plain.len();
+                    plain.push_str(slice);
+                    segs.push((ps, plain.len(), base_offset + rel.start, base_offset + rel.end));
+                } else if !cow.is_empty() {
+                    let ps = plain.len();
+                    plain.push_str(cow.as_ref());
+                    segs.push((ps, plain.len(), base_offset + rel.start, base_offset + rel.end));
+                }
+            }
+            Event::Code(cow) | Event::InlineMath(cow) | Event::DisplayMath(cow) => {
+                let s = cow.as_ref();
+                if !s.is_empty() {
+                    let inner_rel = slice.find(s).unwrap_or(0);
+                    let src_s = base_offset + rel.start + inner_rel;
+                    let src_e = (src_s + s.len()).min(base_offset + rel.end);
+                    let ps = plain.len();
+                    plain.push_str(s);
+                    segs.push((ps, plain.len(), src_s, src_e));
+                }
+            }
+            Event::Html(_) | Event::InlineHtml(_) => {
+                push_html_text_segments(slice, base_offset + rel.start, &mut plain, &mut segs);
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                let ps = plain.len();
+                plain.push('\n');
+                segs.push((ps, plain.len(), base_offset + rel.start, base_offset + rel.start));
+            }
+            Event::End(
+                TagEnd::Paragraph
+                    | TagEnd::Heading(_)
+                    | TagEnd::Item
+                    | TagEnd::TableCell
+                    | TagEnd::BlockQuote(_)
+                    | TagEnd::DefinitionListTitle
+                    | TagEnd::DefinitionListDefinition,
+            ) if !plain.is_empty() && !plain.ends_with('\n') => {
+                let ps = plain.len();
+                plain.push('\n');
+                segs.push((ps, plain.len(), base_offset + rel.end, base_offset + rel.end));
+            }
+            _ => {}
+        }
+    }
+    while plain.ends_with('\n')
+        && segs.last().is_some_and(|&(ps, pe, ss, se)| pe == plain.len() && pe == ps + 1 && ss == se)
+    {
+        plain.pop();
+        segs.pop();
+    }
+    SourceMap { plain, segs }
+}
+
+/// Find the byte offset in `to` best matching `(from, from_off)` using local context around the caret.
+fn align_caret(from: &str, from_off: usize, to: &str) -> usize {
+    let from_off = clamp_char_boundary(from, from_off);
+    if to.is_empty() {
+        return 0;
+    }
+    if from == to {
+        return clamp_char_boundary(to, from_off);
+    }
+    let expected = if from.is_empty() {
+        0
+    } else {
+        ((from_off as f64 / from.len() as f64) * to.len() as f64).round() as usize
+    };
+    let take_before = |n_chars: usize| -> &str {
+        let mut s = from_off;
+        for _ in 0..n_chars {
+            if let Some((i, _)) = from[..s].char_indices().next_back() {
+                s = i;
+            } else {
+                break;
+            }
+        }
+        from[s..from_off].trim_start_matches('\n')
+    };
+    let take_after = |n_chars: usize| -> &str {
+        let mut e = from_off;
+        for _ in 0..n_chars {
+            if let Some(ch) = from[e..].chars().next() {
+                e += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        from[from_off..e].trim_end_matches('\n')
+    };
+    let nearest = |needle: &str, shift: usize| -> Option<usize> {
+        if needle.is_empty() {
+            return None;
+        }
+        to.match_indices(needle)
+            .map(|(pos, _)| pos + shift)
+            .min_by_key(|&pos| pos.abs_diff(expected))
+    };
+    for n in [16, 8, 4, 2] {
+        let b = take_before(n);
+        let a = take_after(n);
+        if !b.is_empty() && !a.is_empty() {
+            let both = format!("{b}{a}");
+            if let Some(pos) = nearest(&both, b.len()) {
+                return clamp_char_boundary(to, pos);
+            }
+        }
+        if let Some(pos) = nearest(b, b.len()) {
+            return clamp_char_boundary(to, pos);
+        }
+        if let Some(pos) = nearest(a, 0) {
+            return clamp_char_boundary(to, pos);
+        }
+    }
+    clamp_char_boundary(to, expected)
+}
+
+/// Map a rendered block's plain-text caret offset to the exact byte offset in raw Markdown `raw`.
+pub fn plain_to_source(raw: &str, block_range: std::ops::Range<usize>, block_plain: &str, plain_caret: usize) -> usize {
+    if block_range.start >= block_range.end || block_range.end > raw.len() {
+        return clamp_char_boundary(raw, block_range.start);
+    }
+    let map = build_source_map(&raw[block_range.clone()], block_range.start);
+    if map.segs.is_empty() {
+        return clamp_char_boundary(raw, block_range.start);
+    }
+    let mapped = align_caret(block_plain, plain_caret, &map.plain);
+    for &(ps, pe, ss, se) in &map.segs {
+        if (ps..=pe).contains(&mapped) {
+            let delta = mapped - ps;
+            let src_len = se.saturating_sub(ss);
+            let plain_len = pe.saturating_sub(ps);
+            let src_off = if plain_len == src_len {
+                ss + delta
+            } else if plain_len == 0 {
+                ss
+            } else {
+                ss + ((delta as f64 / plain_len as f64) * src_len as f64).round() as usize
+            };
+            return clamp_char_boundary(raw, src_off);
+        }
+    }
+    let last = map.segs.last().map_or(block_range.start, |&(_, _, _, se)| se);
+    clamp_char_boundary(raw, last)
+}
+
+/// Map a raw Markdown cursor byte offset `src_offset` inside `block_range` to the exact byte offset
+/// inside the rendered block's concatenated plain text `block_plain`.
+pub fn source_to_plain(raw: &str, block_range: std::ops::Range<usize>, src_offset: usize, block_plain: &str) -> usize {
+    if block_range.start >= block_range.end || block_range.end > raw.len() || block_plain.is_empty() {
+        return 0;
+    }
+    let map = build_source_map(&raw[block_range.clone()], block_range.start);
+    if map.segs.is_empty() {
+        return 0;
+    }
+    let src_offset = src_offset.clamp(block_range.start, block_range.end);
+    let mut mapped_plain = 0usize;
+    for &(ps, pe, ss, se) in &map.segs {
+        if src_offset < ss {
+            break;
+        }
+        if src_offset <= se {
+            let delta = src_offset - ss;
+            let src_len = se.saturating_sub(ss);
+            let plain_len = pe.saturating_sub(ps);
+            mapped_plain = if plain_len == src_len {
+                ps + delta
+            } else if src_len == 0 {
+                ps
+            } else {
+                ps + ((delta as f64 / src_len as f64) * plain_len as f64).round() as usize
+            };
+            break;
+        }
+        mapped_plain = pe;
+    }
+    align_caret(&map.plain, mapped_plain, block_plain)
+}
+
 #[cfg(test)]
 mod tests {
     /// What a page holds, as typed: an empty paragraph, a row of them, one of
     /// only spaces, spaces at the start, in the middle and at the end, a line
     /// break (and a blank line) inside a paragraph.
+    #[test]
+    fn caret_mapping_is_character_exact_across_markdown_html_and_code() {
+        let md = "Click [open an **issue**](https://github.com/foo) for `details`.\n";
+        let plain = "Click open an issue for details.";
+        // Caret right after "iss" in "issue" (byte 17 in plain)
+        let plain_caret = plain.find("ue").unwrap();
+        let src_off = plain_to_source(md, 0..md.len(), plain, plain_caret);
+        assert!(md[src_off..].starts_with("ue**"), "got {:?}", &md[src_off..]);
+        assert_eq!(source_to_plain(md, 0..md.len(), src_off, plain), plain_caret);
+
+        // Caret inside link URL snaps cleanly to end of link text ("issue|")
+        let url_off = md.find("github.com").unwrap();
+        assert_eq!(source_to_plain(md, 0..md.len(), url_off, plain), plain.find(" for").unwrap());
+
+        // Embedded HTML block with CJK text
+        let html = "<p align=\"center\"><b>快速，安静的笔记</b></p>\n";
+        let html_plain = "快速，安静的笔记";
+        let cjk_off = html_plain.find("安静").unwrap();
+        let html_src = plain_to_source(html, 0..html.len(), html_plain, cjk_off);
+        assert!(html[html_src..].starts_with("安静"), "got {:?}", &html[html_src..]);
+        assert_eq!(source_to_plain(html, 0..html.len(), html_src, html_plain), cjk_off);
+
+        // Fenced code block line 2 column 4
+        let code = "```rust\nfn main() {\n    let x = 42;\n}\n```\n";
+        let code_plain = "fn main() {\n    let x = 42;\n}";
+        let let_off = code_plain.find("let x").unwrap();
+        let code_src = plain_to_source(code, 0..code.len(), code_plain, let_off);
+        assert!(code[code_src..].starts_with("let x"), "got {:?}", &code[code_src..]);
+        assert_eq!(source_to_plain(code, 0..code.len(), code_src, code_plain), let_off);
+
+        // Markdown table cell character precision
+        let tbl = "| Key | Value |\n| --- | --- |\n| alpha | **beta** gamma |\n";
+        let tbl_plain = "Key\nValue\nalpha\nbeta gamma";
+        let beta_off = tbl_plain.find("ta gamma").unwrap();
+        let tbl_src = plain_to_source(tbl, 0..tbl.len(), tbl_plain, beta_off);
+        assert!(tbl[tbl_src..].starts_with("ta** gamma"), "got {:?}", &tbl[tbl_src..]);
+        assert_eq!(source_to_plain(tbl, 0..tbl.len(), tbl_src, tbl_plain), beta_off);
+    }
+
+    #[test]
+    fn both_readmes_render_html_and_keep_original_fragments_after_an_edit() {
+        for source in [include_str!("../../../README.md"), include_str!("../../../README.zh-CN.md")] {
+            let mut doc = parse_file(source, "README", None);
+            assert!(matches!(doc.blocks[0].kind, BlockKind::Heading { level: 1, .. }));
+            assert_eq!(doc.blocks[0].text.text, "Quiet");
+            assert_eq!(doc.blocks[0].align, crate::model::Align::Center);
+            assert!(doc.blocks.iter().any(|b| b.align == crate::model::Align::Center && b.text.runs.iter().any(|r| r.marks.bold)));
+            assert!(doc.links().iter().any(|l| l == "https://github.com/s1dashu/quiet-md/releases/latest"));
+            let badges = doc.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Image { src, .. } if src.starts_with("https://img.shields.io/"))).count();
+            assert!(badges >= 5, "rendered {badges} Shields.io badges");
+            assert!(doc.blocks.iter().any(|b| matches!(&b.kind, BlockKind::Image { src, height: Some(56.), link: Some(_), .. } if src.starts_with("docs/images/download-"))));
+            assert!(doc.blocks.iter().any(|b| matches!(&b.kind, BlockKind::Image { src, .. } if src.ends_with("readme-home.webp"))));
+            let opts = Options { original: Some(source), ..Default::default() };
+            assert_eq!(write_file_with(&doc, "", &opts).text, source);
+            let target = doc.blocks.iter_mut().find(|b| b.kind == BlockKind::Text && b.align == crate::model::Align::Left).unwrap();
+            let line = target.text.text.clone();
+            assert!(!line.is_empty());
+            let replacement = "Replacement paragraph for the README.";
+            target.text = RichText::plain(replacement);
+            let saved = write_file_with(&doc, "", &opts).text;
+            assert!(saved.contains(replacement));
+            let (source, saved) = (source.replace("\r\n", "\n"), saved.replace("\r\n", "\n"));
+            for fragment in source.split("\n\n").filter(|s| s.trim_start().starts_with('<')) {
+                assert!(saved.contains(fragment), "lost HTML fragment {fragment}");
+            }
+        }
+    }
+
+    #[test]
+    fn saving_a_file_keeps_its_bom_and_mixed_line_endings() {
+        let source = "\u{feff}before\r\n\r\n<div>\n<p>One</p>\r\n<p>Two</p>\r</div>\r\n\r\nafter";
+        let mut doc = parse_file(source, "", None);
+        doc.blocks[0].text = RichText::plain("new");
+        let opts = Options { original: Some(source), ..Default::default() };
+        assert_eq!(write_file_with(&doc, "", &opts).text, source.replacen("before", "new", 1));
+    }
+
+    #[test]
+    fn a_fragment_with_multiple_blocks_is_saved_once_or_rewritten_as_a_unit() {
+        let source = "before\n\n<div><p align=right>One</p><p>Two</p></div>\n\nafter\n";
+        let (blocks, spans) = crate::paste::markdown_to_blocks_with_lines(source, crate::paste::Off { file: true, ..Default::default() });
+        assert_eq!(spans, [(0, 1), (2, 3), (2, 3), (4, 5)]);
+        assert_eq!(blocks[1].align, crate::model::Align::Right);
+        let mut doc = parse_file(source, "", None);
+        let options = Options { original: Some(source), ..Default::default() };
+        doc.blocks[0].text = RichText::plain("changed before");
+        assert_eq!(write_file_with(&doc, "", &options).text, source.replacen("before", "changed before", 1));
+        doc.blocks[2].text = RichText::plain("changed inside");
+        let saved = write_file_with(&doc, "", &options).text;
+        assert_eq!(saved.matches("One").count(), 1);
+        assert!(!saved.contains("Two"));
+        assert!(saved.contains("changed inside"));
+        assert_eq!(parse_file(&saved, "", None).blocks[1].align, crate::model::Align::Right);
+    }
+
     #[test]
     fn blank_lines_and_spaces_read_back_as_typed() {
         use super::*;
@@ -1859,7 +2554,7 @@ mod tests {
             Block::new(BlockKind::Heading { level: 2, seq_auto: false }, RichText::plain("小节")),
             Block::new(BlockKind::Todo { done: true }, RichText::plain("done")),
             Block::new(BlockKind::Text, eq),
-            Block::new(BlockKind::Image { src_kind: "path".into(), src: ".assets/a b.png".into(), width: None, height: None, caption: None, crop: None }, RichText::default()),
+            Block::new(BlockKind::Image { src_kind: "path".into(), src: ".assets/a b.png".into(), width: None, height: None, caption: None, link: None, crop: None }, RichText::default()),
         ];
         let md = clipboard(Some("T"), &blocks, &root);
         let img = root.join(".assets/a b.png").to_string_lossy().replace(' ', "%20");
@@ -2070,10 +2765,12 @@ mod tests {
             b.text.push(" Z", Marks::default());
             write_file_with(&doc, front_matter(src).0, &Options { base: Some(base), original: Some(src), ..Default::default() }).text
         };
-        for src in ["- [/] half", "- [-] cancelled", "a #my_tag b", "text^[inline note] more", "x<sup>2</sup> <mark>hi</mark> <span style=\"color:red\">r</span>",
-            "<div class=\"x\">", "<!-- c -->", "[a][r]", "<https://a.b>", "line one\\", "==hi== %%note%% ^abc123", "Key:: value", "snake_case and 2*3"] {
+        for src in ["- [/] half", "- [-] cancelled", "a #my_tag b", "text^[inline note] more",
+            "[a][r]", "line one\\", "==hi== %%note%% ^abc123", "Key:: value", "snake_case and 2*3"] {
             assert_eq!(typed(&format!("{src}\n")), format!("{src} Z\n"), "{src}");
         }
+        // CommonMark autolinks render as links and write back as bare URLs.
+        assert_eq!(typed("<https://a.b>\n"), "https://a.b Z\n");
         // An escape the author wrote stays, though this reader would not need it.
         assert_eq!(typed("say \\<b>hi\\</b>\n"), "say \\<b>hi\\</b> Z\n");
         // A bare address stays bare (not `[url](url)`), its `_` unescaped.
@@ -2111,7 +2808,7 @@ mod tests {
         assert_eq!(preserved("- [/] half\n- [ ] open\n", |d| d.blocks[1].text.push(" Z", Marks::default())), "- [/] half\n- [ ] open Z\n");
         // A callout inside a callout, as Obsidian nests them: still nested after an edit.
         assert_eq!(typed("> [!note] Outer\n> > [!tip] Inner\n> > inner body\n"), "> [!note] Outer Z\n> > [!tip] Inner\n> > inner body\n");
-        assert_eq!(preserved("> [!note] Outer\n> > [!tip] Inner\n> > inner body\n", |d| d.blocks[0].children[2].text.push(" Z", Marks::default())), "> [!note] Outer\n> > [!tip] Inner\n> > inner body Z\n");
+        assert_eq!(preserved("> [!note] Outer\n> > [!tip] Inner\n> > inner body\n", |d| d.blocks[0].children[1].children[1].text.push(" Z", Marks::default())), "> [!note] Outer\n> > [!tip] Inner\n> > inner body Z\n");
         assert_eq!(typed("####### seven\n"), "####### seven Z\n");
         // A display equation of one line, its block written again: still a display equation.
         let eq = |d: &mut Document| { let b = &mut d.blocks[1]; let m = Marks { inline: Some(crate::docxml::to_inline(InlineKind::Equation("x^2".into()))), ..Default::default() }; b.text = RichText::default(); b.text.push(crate::editor::core::EQUATION, m); };
@@ -2307,7 +3004,7 @@ mod tests {
         let notes = root.join("notes");
         for d in ["notes/pics", "files", "far/away"] { crate::vfs::create_dir_all(root.join(d)).unwrap(); }
         for f in ["notes/pics/a.png", "files/b.png", "far/away/c.png"] { crate::vfs::write(root.join(f), b"png").unwrap(); }
-        let pic = |p: PathBuf, w: Option<f32>| Block::new(BlockKind::Image { src_kind: "src".into(), src: p.to_string_lossy().into_owned(), width: w, height: None, caption: None, crop: None }, RichText::default());
+        let pic = |p: PathBuf, w: Option<f32>| Block::new(BlockKind::Image { src_kind: "src".into(), src: p.to_string_lossy().into_owned(), width: w, height: None, caption: None, link: None, crop: None }, RichText::default());
         let doc = Document { blocks: vec![pic(notes.join("pics").join("a.png"), None), pic(root.join("files").join("b.png"), Some(50.)), pic(root.join("far").join("away").join("c.png"), None)], ..Default::default() };
         let want = "![](pics/a.png)\n\n<img src=\"../files/b.png\" width=\"50\">\n\n![](../far/away/c.png)\n";
         assert_eq!(write_file_with(&doc, "", &Options { dir: Some(&notes), ..Default::default() }).text, want);

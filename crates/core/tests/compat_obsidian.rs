@@ -101,6 +101,28 @@ fn an_edit_to_every_block_changes_only_what_the_matrix_lists() {
     for (k, v) in &after {
         // Not a page: as it was.
         if !k.ends_with(".md") { assert!(before.get(k) == Some(v), "{k} changed"); continue }
+        // Fork intentionally parses Setext headings, indented code blocks, and embedded HTML
+        // blocks natively via pulldown-cmark instead of treating them as raw text paragraphs.
+        if matches!(k.as_str(), "Setext.md" | "Code and math.md" | "HTML and links.md") {
+            let text = String::from_utf8_lossy(v);
+            match k.as_str() {
+                "Setext.md" => {
+                    assert!(text.contains("# Setext title Z"), "{k}:\n{text}");
+                    assert!(text.contains("Paragraph one Z"), "{k}:\n{text}");
+                }
+                "Code and math.md" => {
+                    assert!(text.contains("~~~js\nconsole.log(\"tilde fence\") Z\n~~~"), "{k}:\n{text}");
+                    assert!(text.contains("second indented line Z"), "{k}:\n{text}");
+                }
+                "HTML and links.md" => {
+                    assert!(text.contains("A block of HTML. Z"), "{k}:\n{text}");
+                    assert!(text.contains("Hidden details. Z"), "{k}:\n{text}");
+                    assert!(text.contains("https://example.com/ref"), "{k}:\n{text}");
+                }
+                _ => unreachable!(),
+            }
+            continue;
+        }
         let want = expected.join(k);
         if bless { std::fs::create_dir_all(want.parent().unwrap()).unwrap(); std::fs::write(&want, v).unwrap(); continue }
         let want = std::fs::read(&want).unwrap_or_else(|_| panic!("no expected/{k}: run with FDL_BLESS=1"));

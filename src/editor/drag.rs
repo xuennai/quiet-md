@@ -5,7 +5,7 @@
 //! again, and once let go the blocks glide from the card into it.
 
 use super::core::{BlockSel, DropPlace, Seg, block_at, siblings_at};
-use super::render::{Env, Item, R, TOP, flattens, margins, visible_with_gaps};
+use super::render::{Env, Item, R, TOP, block_span, flattens, margins, visible_with_gaps};
 use super::view::Editor;
 use crate::model::*;
 use crate::feishu_theme::{self as theme, Theme};
@@ -147,6 +147,9 @@ fn rows_before(items: &[Item], p: &[usize]) -> usize {
     items.partition_point(|it| match it {
         Item::Header => true,
         Item::Block { path, .. } => path.as_slice() < p,
+        Item::ImageRow { parent, range, .. } => {
+            parent.iter().copied().chain(std::iter::once(range.start)).lt(p.iter().copied())
+        }
         Item::Below => false,
     })
 }
@@ -156,6 +159,9 @@ fn rows_after(items: &[Item], p: &[usize]) -> usize {
     items.partition_point(|it| match it {
         Item::Header => true,
         Item::Block { path, .. } => path.as_slice() < p || path.starts_with(p),
+        Item::ImageRow { parent, range, .. } => {
+            parent.starts_with(p) || parent.iter().copied().chain(std::iter::once(range.start)).le(p.iter().copied())
+        }
         Item::Below => false,
     })
 }
@@ -218,14 +224,7 @@ impl Walk<'_> {
     /// The block's rows: its own and, when its children are rows of their
     /// own, theirs.
     fn span(&self, b: &Block) -> Option<Bounds<Pixels>> {
-        let own = self.bb.get(&b.id).copied();
-        if !flattens(b) {
-            return own;
-        }
-        visible_with_gaps(&b.children, TOP)
-            .into_iter()
-            .filter_map(|(i, _)| self.span(&b.children[i]))
-            .fold(own, |a, s| Some(a.map_or(s, |a| a.union(&s))))
+        block_span(self.bb, b)
     }
 
     fn nestable(b: &Block) -> bool {
@@ -366,7 +365,7 @@ impl Editor {
         // The margin that goes with them: below them (above the block
         // after), or above them when they end their list.
         let gap = match run {
-            Some(Run { flow: Flow::Rows, at, end }) => [end, at].iter().find_map(|i| match self.items.get(*i) { Some(Item::Block { gap, .. }) => Some(*gap), _ => None }).unwrap_or(0.),
+            Some(Run { flow: Flow::Rows, at, end }) => [end, at].iter().find_map(|i| match self.items.get(*i) { Some(Item::Block { gap, .. } | Item::ImageRow { gap, .. }) => Some(*gap), _ => None }).unwrap_or(0.),
             Some(Run { flow: Flow::In(p), at, end }) => self.core.block(p).map_or(0., |p| {
                 let gaps = visible_with_gaps(&p.children, TOP);
                 gaps.iter().find(|(i, _)| *i >= end).or(gaps.iter().find(|(i, _)| *i == at)).map_or(0., |(_, g)| *g)

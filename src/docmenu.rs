@@ -30,7 +30,7 @@ thread_local! {
 /// 窗口保持在最前 switches: the user's order, 2026-11-25; 打字机模式 and 专注模式, a document's only, after 阅读模式),
 /// then what is done to it.
 #[derive(Clone, Copy, PartialEq)]
-enum Item { Width, Read, Typewriter, Focus, Refs, OnTop, Find, Move, Pin, Child, Window, Copy, Download, CopyMd, Print, Info, History, Delete, Shortcuts, Rule }
+enum Item { Width, Read, Source, Typewriter, Focus, Refs, OnTop, Find, Move, Pin, Child, Window, Copy, Download, CopyMd, Print, Info, History, Delete, Shortcuts, Rule }
 
 /// The page open: a document, one with a 画板 opened in its place, a 画板 file, a 数据库 file.
 #[derive(Clone, Copy, PartialEq)]
@@ -44,7 +44,7 @@ fn items(page: Page, child: bool) -> Vec<Item> {
     let top_rule: &[Item] = if crate::on_top::SUPPORTED { &[OnTop, Rule] } else { &[] };
     let list: Vec<&[Item]> = match page {
         // 在新窗口中打开 where the sidebar row's menu has it: after 新建子文档, before 创建副本
-        Page::Doc => vec![&[Width, Read, Typewriter, Focus, Refs], top, &[Rule, Find, Rule, Move, Pin, Rule], child, &[Window, Copy, Download, CopyMd, Rule], print, &[Info, History, Rule, Delete, Rule, Shortcuts]],
+        Page::Doc => vec![&[Width, Read, Source, Typewriter, Focus, Refs], top, &[Rule, Find, Rule, Move, Pin, Rule], child, &[Window, Copy, Download, CopyMd, Rule], print, &[Info, History, Rule, Delete, Rule, Shortcuts]],
         // a board isn't the page: no page width, no find in its text, its own shortcut help (`?`)
         Page::Board => vec![&[Read, Refs], top, &[Rule, Move, Pin, Rule], child, &[Window, Copy, Download, CopyMd, Rule], print, &[Info, History, Rule, Delete]],
         // a board file: no Markdown, no reading mode or references either
@@ -97,6 +97,12 @@ impl Workspace {
         let _ = self.store.set_width(&id, width);
         if let Some(ed) = &self.editor {
             ed.update(cx, |e, cx| {
+                e.page_width = width;
+                cx.notify();
+            });
+        }
+        if let Some(sv) = &self.source_view {
+            sv.editor.update(cx, |e, cx| {
                 e.page_width = width;
                 cx.notify();
             });
@@ -265,6 +271,11 @@ impl Workspace {
     /// 查找和替换 (also ⌘F / ⌘⇧H).
     pub fn find_in_doc(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.close_doc_menu(cx);
+        if let Some(sv) = &self.source_view {
+            let replace = replace && sv.editable;
+            sv.editor.update(cx, |e, cx| e.open_find(replace, window, cx));
+            return;
+        }
         // the document's text is hidden under an open board
         if self.editor.as_ref().is_some_and(|e| e.read(cx).board_open()) { return; }
         if let Some(ed) = &self.editor {
@@ -284,6 +295,7 @@ impl Workspace {
         // which list the 「…」 shows (`items`)
         let page = self.editor.as_ref().map_or(Page::Doc, |e| { let e = e.read(cx); if e.table_file { Page::Table } else if e.board_file { Page::BoardFile } else if e.board_open() { Page::Board } else { Page::Doc } });
         let reading = self.reading();
+        let source = self.source_view.is_some();
         let typewriter = crate::settings::typewriter();
         let on_top = self.on_top;
         let focus = self.focus_mode.switch();
@@ -327,6 +339,11 @@ impl Workspace {
                     .switch(reading)
                     .on_hover(hover_sub(None))
                     .on_click(cx.listener(move |w, _, window, cx| w.set_mode(!reading, window, cx))).into_any_element(),
+                Item::Source => menu_item("dm-source", "code", crate::settings::tr("Markdown 源码", "Markdown source"), false, false)
+                    .switch(source)
+                    .tip_right(crate::settings::tr("查看或编辑文档的 Markdown 源码", "View or edit the document's Markdown source"), Some(crate::shortcuts::hint("workspace::ToggleSource", "⌘ + E")))
+                    .on_hover(hover_sub(None))
+                    .on_click(cx.listener(|w, _, window, cx| w.toggle_source_view(window, cx))).into_any_element(),
                 Item::Typewriter => menu_item("dm-typewriter", crate::typewriter::ICON, crate::settings::tr("打字机模式", "Typewriter Mode"), false, false)
                     .switch(typewriter)
                     .tip_right(crate::settings::tr("正在写的一行停在窗口中间", "Keeps the line you write in the middle"), Some(crate::shortcuts::hint("workspace::ToggleTypewriter", "⌘ + Shift + T")))
