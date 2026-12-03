@@ -534,7 +534,7 @@ mod tests {
         // local file window keeps its own geometry & maximized state without touching main
         let local = remembered(start.clone(), Frame::LocalFile, Some(at(120., 1100.)), false, Some("m".into()));
         assert_eq!(
-            (local.main, local.local_file.clone()),
+            (local.main.clone(), local.local_file.clone()),
             (start.main, WindowSlot { size: Some([1100., 700.]), pos: Some(([120., 40.], Some("m".into()))), maximized: Some(false) })
         );
         // maximized without normal bounds (e.g. macOS zoom) preserves prior normal size/origin
