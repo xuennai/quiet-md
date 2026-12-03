@@ -12,6 +12,7 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet read DOC[#REF] [--section] [--as md|text|xml|json] [--max-chars N]
   quiet blocks DOC[#REF] [--kind K] [--grep TEXT] [--done|--undone]
   quiet links DOC                        mentions out of and into DOC
+  quiet path DOC|FOLDER [--relative]     where it is on disk (Quiet's 复制路径)
   quiet check                            broken links, unreadable files, unused assets
 
   quiet new TITLE [--in FOLDER] [--md TEXT|-] [--kind doc|md|board|table] [--open]
@@ -104,6 +105,15 @@ A heading also carries level and seq_auto (whether it numbers itself).
 
 @mentions of other documents in DOC (broken ones marked) and the documents
 that mention DOC."),
+    (&["path"], "quiet path DOC|FOLDER [--relative]
+
+Where a document or folder is on disk: the file itself (.xml, .md, a 画板's
+.excalidraw, a 数据库's .sqlite; a folder with a 正文: that document's file), or the
+folder. --relative: its path from its top-level folder. What Quiet's
+复制路径 and 复制相对路径 copy, and every command takes either back as DOC.
+
+  quiet path 周报
+  quiet read '/Users/me/Documents/Quiet Notes/工作/周报.xml'"),
     (&["check"], "quiet check
 
 The whole library: files that do not parse, mentions of documents that are

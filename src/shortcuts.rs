@@ -83,7 +83,9 @@ fn pc_binding(binding: KeyBinding) -> Option<KeyBinding> {
     // 后退 / 前进 also take Alt+← / Alt+→ there, as in browsers and Explorer:
     // kept as written (Alt with an arrow is otherwise Ctrl, the word moves).
     if binding.action().name().contains("nav_history::") && matches!(keys.as_str(), "alt-left" | "alt-right") { return load(&keys, &binding); }
-    let keys = if binding.action().name().ends_with("::InlineCode") { "ctrl-shift-c".to_string() } else if binding.action().name().ends_with("::CopyMarkdown") { "ctrl-shift-m".to_string() } else { keys.split(' ').map(|key| match key {
+    let keys = if binding.action().name().ends_with("::InlineCode") { "ctrl-shift-c".to_string() } else if binding.action().name().ends_with("::CopyMarkdown") { "ctrl-shift-m".to_string() }
+        // 复制路径 / 复制相对路径: Shift+Alt+C / R, VS Code's Windows Copy Path, not Ctrl+Alt (AltGr)
+        else if binding.action().name().ends_with("::CopyPath") { "shift-alt-c".to_string() } else if binding.action().name().ends_with("::CopyRelativePath") { "shift-alt-r".to_string() } else { keys.split(' ').map(|key| match key {
         "cmd-left" => "home".into(), "cmd-right" => "end".into(),
         "cmd-shift-left" => "shift-home".into(), "cmd-shift-right" => "shift-end".into(),
         "cmd-up" => "ctrl-home".into(), "cmd-down" => "ctrl-end".into(),
@@ -156,6 +158,16 @@ mod tests {
         assert_ne!(copy.keystrokes(), code.keystrokes());
         let md = pc_binding(KeyBinding::new("cmd-shift-c", crate::editor::keymap::CopyMarkdown, Some("Editor"))).unwrap();
         assert_eq!(md.keystrokes().iter().map(unparse).collect::<Vec<_>>(), ["ctrl-shift-m"]);
+    }
+    /// 复制路径 / 复制相对路径 (#549): ⌥⇧⌘C / ⌥⇧⌘R, free of 代码块's and 复制样式's ⌥⌘C; Shift+Alt+C / R
+    /// on PCs, never Ctrl+Alt (AltGr), nor Ctrl+Shift+C (行内代码 there).
+    #[test]
+    fn copy_path_keys() {
+        use crate::copy_path::{CopyPath, CopyRelativePath, KEYS};
+        let keys = |b: KeyBinding| pc_binding(b).unwrap().keystrokes().iter().map(|k| { let m = k.modifiers(); (m.control, m.alt, m.shift, m.platform, k.key().to_string()) }).collect::<Vec<_>>();
+        assert_eq!(keys(KeyBinding::new(KEYS[0], CopyPath, None)), [(false, true, true, false, "c".to_string())]);
+        assert_eq!(keys(KeyBinding::new(KEYS[1], CopyRelativePath, None)), [(false, true, true, false, "r".to_string())]);
+        assert!(!["cmd-alt-c", "cmd-shift-c", "cmd-ctrl-c"].contains(&KEYS[0]));
     }
     /// Vim 编辑模式's switch: ⌘⇧J, Ctrl+Shift+J on PCs, apart from 复制为 Markdown's Ctrl+Shift+M.
     #[test]
@@ -333,6 +345,8 @@ fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "OpenSettings" => (0, "打开设置", "Open Settings"),
         "ToggleSidebar" => (0, "展开 / 收起侧栏", "Show / hide sidebar"),
         "RevealInSidebar" => (0, "在侧栏中显示", "Reveal in sidebar"),
+        "CopyPath" => (1, "复制路径", "Copy path"),
+        "CopyRelativePath" => (1, "复制相对路径", "Copy relative path"),
         "ToggleFocus" => (1, "进入 / 退出专注模式", "Enter / exit Focus Mode"),
         "ToggleDarkMode" => (0, "切换深色 / 浅色", "Toggle dark mode"),
         "GoBack" => (0, "后退", "Back"),

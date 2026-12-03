@@ -162,6 +162,7 @@
 | 文件夹页 | 批量管理：创建副本、移动到、删除 | 部分：`quiet run` 里逐个做；文件夹同上 |
 | 文件夹页 | 宫格/列表、排序方式、文件夹优先 | 只属于界面 |
 | 文件夹页 / 侧栏 | 在访达中显示 | 只属于界面（路径 `quiet folders`、`ls -r` 能看到） |
+| 文件夹页 / 侧栏 | 复制路径、复制相对路径（右键菜单，当前文档 ⌥⇧⌘C / ⌥⇧⌘R，#549） | 已有 `quiet path DOC\|FOLDER [--relative]`；复制出来的绝对路径和相对路径（Windows 的反斜杠也行）每个命令都能当 DOC 用 |
 | 搜索 | 搜索（⌘J） | 已有 `quiet find` |
 | 导入 | 导入 Markdown / DocxXML / CSV | 已有 `quiet import` |
 | 导入 | 导入文件夹、Obsidian 导入副本、Typora、思源 | 缺（大：`transfer.rs` 的导入在界面 crate，先挪进 core） |

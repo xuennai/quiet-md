@@ -44,6 +44,7 @@ mod devtools {
 }
 mod design;
 mod docinfo;
+mod copy_path;
 mod docmenu;
 mod editor;
 mod highlight;

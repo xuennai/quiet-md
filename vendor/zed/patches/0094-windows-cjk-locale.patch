@@ -1,0 +1,130 @@
+Lay text out in a CJK locale on Windows so Han falls back to a Simplified Chinese face (#529)
+
+diff --git a/crates/gpui_windows/src/direct_write.rs b/crates/gpui_windows/src/direct_write.rs
+index a5d8c492c5c9a91edc810de583176214f0e64064..b6a0a2c4572bf40f51e675c9c4c728356288ec46 100644
+--- a/crates/gpui_windows/src/direct_write.rs
++++ b/crates/gpui_windows/src/direct_write.rs
+@@ -40,6 +40,8 @@ pub(crate) struct DirectWriteTextSystem {
+ 
+ struct DirectWriteComponents {
+     locale: HSTRING,
++    // quiet.md: the locale text formats are made with (`cjk_text_locale`).
++    text_locale: HSTRING,
+     factory: IDWriteFactory5,
+     in_memory_loader: IDWriteInMemoryFontFileLoader,
+     builder: IDWriteFontSetBuilder1,
+@@ -69,6 +71,11 @@ struct DirectWriteState {
+ 
+ impl DirectWriteTextSystem {
+     pub(crate) fn new() -> Result<Self> {
++        Self::with_text_locale(None)
++    }
++
++    /// quiet.md: `text_locale` overrides the one `cjk_text_locale` picks (tests).
++    fn with_text_locale(text_locale: Option<&str>) -> Result<Self> {
+         let factory: IDWriteFactory5 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+         // The `IDWriteInMemoryFontFileLoader` here is supported starting from
+         // Windows 10 Creators Update, which consequently requires the entire
+@@ -79,12 +86,16 @@ impl DirectWriteTextSystem {
+         let mut locale = [0u16; LOCALE_NAME_MAX_LENGTH as usize];
+         unsafe { GetUserDefaultLocaleName(&mut locale) };
+         let locale = HSTRING::from_wide(&locale);
++        let text_locale = HSTRING::from(text_locale.map(str::to_string).unwrap_or_else(|| {
++            cjk_text_locale(locale.to_string_lossy().trim_end_matches('\0'), &user_languages())
++        }));
+         let text_renderer = TextRendererWrapper::new(locale.clone());
+ 
+         let system_subpixel_rendering = get_system_subpixel_rendering();
+         let system_ui_font_name = get_system_ui_font_name();
+         let components = DirectWriteComponents {
+             locale,
++            text_locale,
+             factory,
+             in_memory_loader,
+             builder,
+@@ -519,7 +530,7 @@ impl DirectWriteState {
+                         font_info.font_face.GetStyle(),
+                         DWRITE_FONT_STRETCH_NORMAL,
+                         font_size.as_f32(),
+-                        &components.locale,
++                        &components.text_locale,
+                     )?
+                     .cast()?;
+                 if let Some(ref fallbacks) = font_info.fallbacks {
+@@ -1874,6 +1885,48 @@ fn other_names(family: &str, families: impl IntoIterator<Item = Vec<String>>) ->
+     out
+ }
+ 
++/// quiet.md: the locale DirectWrite lays text out in, which decides the face
++/// its system fallback draws Han characters with (#529). The user's regional
++/// format alone is not enough: on an English Windows it is en-US, and Han
++/// fell to a face with Japanese or Traditional forms, so Simplified Chinese
++/// read wrong in the editor and the sidebar. Keep a Chinese, Japanese or
++/// Korean format; else take the first such language from the user's language
++/// list (Settings › Time & language, display and input languages); else
++/// Simplified Chinese, as Chromium draws Han without a language. Latin, Arabic
++/// and other scripts shape and fall back the same in any of these locales.
++fn cjk_text_locale(format: &str, languages: &[String]) -> String {
++    let cjk = |tag: &str| matches!(tag.split(['-', '_']).next().map(str::to_ascii_lowercase).as_deref(), Some("zh" | "ja" | "ko"));
++    if cjk(format) { return format.to_string() }
++    languages.iter().find(|l| cjk(l)).cloned().unwrap_or_else(|| "zh-CN".into())
++}
++
++/// The user's language list, in its order (`HKCU\Control Panel\International\User Profile`).
++fn user_languages() -> Vec<String> {
++    windows_registry::CURRENT_USER
++        .open(r"Control Panel\International\User Profile")
++        .and_then(|k| k.get_multi_string("Languages"))
++        .unwrap_or_default()
++}
++
++#[cfg(test)]
++mod cjk_locale_tests {
++    use super::cjk_text_locale;
++
++    fn s(v: &[&str]) -> Vec<String> { v.iter().map(|x| x.to_string()).collect() }
++
++    #[test]
++    fn han_is_laid_out_in_a_chinese_japanese_or_korean_locale() {
++        assert_eq!(cjk_text_locale("zh-CN", &[]), "zh-CN");
++        assert_eq!(cjk_text_locale("ja-JP", &s(&["en-US"])), "ja-JP", "the format wins");
++        assert_eq!(cjk_text_locale("zh-TW", &[]), "zh-TW");
++        assert_eq!(cjk_text_locale("en-US", &[]), "zh-CN", "no CJK language: Simplified (#529)");
++        assert_eq!(cjk_text_locale("en-US", &s(&["en-US", "fr-FR"])), "zh-CN");
++        assert_eq!(cjk_text_locale("en-US", &s(&["en-US", "zh-Hans-CN"])), "zh-Hans-CN");
++        assert_eq!(cjk_text_locale("en-GB", &s(&["en-GB", "ja", "zh-Hans-CN"])), "ja", "the first in the list");
++        assert_eq!(cjk_text_locale("de-DE", &s(&["ko-KR"])), "ko-KR");
++    }
++}
++
+ #[cfg(test)]
+ mod family_name_tests {
+     use super::other_names;
+@@ -2023,6 +2076,27 @@ mod tests {
+         assert_eq!(rtl_run_right(10., 40., 30.), 70.);
+     }
+ 
++    /// quiet.md (#529): on an English Windows Han falls back to a Simplified
++    /// Chinese face, not to one with Japanese or Traditional forms.
++    #[test]
++    fn han_falls_back_to_a_simplified_chinese_face() -> Result<()> {
++        use gpui::FontRun;
++        let family_of = |locale: &str| -> Result<String> {
++            let ts = DirectWriteTextSystem::with_text_locale(Some(locale))?;
++            let font_id = ts.font_id(&Font { family: "Segoe UI".into(), ..Default::default() })?;
++            let text = "骨直关";
++            let layout = ts.layout_line(text, px(16.), &[FontRun { len: text.len(), font_id }]);
++            let state = ts.state.read();
++            Ok(layout.runs.iter().map(|r| state.fonts[r.font_id.0].font_family_h.to_string()).collect::<Vec<_>>().join(","))
++        };
++        let english = super::cjk_text_locale("en-US", &[]);
++        let family = family_of(&english)?;
++        eprintln!("Han in Segoe UI: {english} {family}; en-US {}; ja-JP {}", family_of("en-US")?, family_of("ja-JP")?);
++        // Measured on Windows 11 (2026-12-03): zh-CN Microsoft YaHei UI; en-US and ja-JP Yu Gothic UI.
++        assert!(family.starts_with("Microsoft YaHei") || family.starts_with("微软雅黑"), "{english}: {family}");
++        Ok(())
++    }
++
+     #[test]
+     fn tabs_preserve_native_advances_and_cursor() -> Result<()> {
+         let platform_text_system = Arc::new(DirectWriteTextSystem::new()?);

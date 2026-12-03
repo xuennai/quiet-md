@@ -91,6 +91,9 @@ fn kind_of(e: &Entry) -> &'static str {
     match e.meta.kind { DocKind::Doc if e.meta.markdown => "md", DocKind::Doc => "doc", DocKind::Board => "board", DocKind::Table => "table" }
 }
 
+/// `s` with Windows' backslashes as `/`, which library paths use; elsewhere as it is.
+fn slashes(s: &str) -> String { if cfg!(windows) { s.replace('\\', "/") } else { s.to_string() } }
+
 pub(crate) fn arg<'a>(a: &'a Value, k: &str) -> Option<&'a str> { a.get(k).and_then(Value::as_str) }
 pub(crate) fn need<'a>(a: &'a Value, k: &str) -> R<&'a str> { arg(a, k).ok_or_else(|| fail("bad_args", format!("missing `{k}`"))) }
 pub(crate) fn flag(a: &Value, k: &str) -> bool { a.get(k).and_then(Value::as_bool).unwrap_or(false) }
@@ -223,7 +226,8 @@ impl Session {
     /// A path whose first segment names no top-level folder is looked up in
     /// all of them, as a path or a name.
     pub(crate) fn locate(&self, spec: Option<&str>) -> R<Option<(String, Option<String>)>> {
-        let s = spec.unwrap_or("").trim().trim_matches('/');
+        let spec = spec.map(slashes);
+        let s = spec.as_deref().unwrap_or("").trim().trim_matches('/');
         if s.is_empty() { return Ok(None); }
         if let Some((k, rest)) = self.split_top(s)? {
             if rest.is_empty() { return Ok(Some((k, None))); }
@@ -281,6 +285,8 @@ impl Session {
 
     /// A document by path (`工作/周报.xml`, with or without the extension) or title.
     pub(crate) fn find_entry(&self, spec: &str) -> R<String> {
+        // A path copied on Windows (复制相对路径 there writes backslashes).
+        let spec = &slashes(spec);
         let s = spec.trim().trim_start_matches("./").trim_start_matches('/');
         // An id finds its document in whichever top-level folder it is (W14).
         if let Some(e) = self.docs_list().find(|e| e.id == s) { return Ok(e.id.clone()); }
@@ -527,6 +533,7 @@ impl Session {
                 Ok(json!({ "path": self.docs[i].path, "duplicate": title }))
             }
             "links" => self.links(a),
+            "path" => self.disk_path(a),
             "table" => self.table(a),
             "check" => self.check(),
             "history" => self.history(a),
@@ -555,6 +562,30 @@ impl Session {
             "board_remove" => self.board_remove(a),
             _ => Err(fail("usage", format!("unknown operation {op:?}")).hint("`quiet help` lists the commands")),
         }
+    }
+
+    /// `quiet path`: where a document, folder or top-level folder is on disk, as Quiet's
+    /// 复制路径 copies it (#549): a document's own file (a folder with a 正文: that file),
+    /// a folder itself; and its path from its top-level folder (复制相对路径).
+    fn disk_path(&mut self, a: &Value) -> R<Value> {
+        let spec = need(a, "doc")?;
+        let (top, id) = match self.find_entry(spec) {
+            Ok(id) => (self.top_of(&id)?, Some(id)),
+            Err(e) => match self.locate(Some(spec)) { Ok(Some((k, f))) => (k, f), _ => return Err(e) },
+        };
+        let (label, rel) = match id.as_deref().and_then(|i| self.entry_by_id(i)) {
+            Some(e) => (self.label(e), e.meta.rel.trim_end_matches('/').to_string()),
+            None => (self.full_path(&top, ""), String::new()),
+        };
+        let file = match &id {
+            Some(id) => { let s = self.lib(&top)?; s.file_path(id).or_else(|| s.folder_dir(Some(id))) }
+            None => Some(self.top_dir(&top)),
+        }.ok_or_else(|| fail("not_found", spec.to_string()))?;
+        let file = file.display().to_string();
+        let mut v = json!({ "path": label, "file": if cfg!(windows) { file.replace('/', "\\") } else { file }, "relative": rel });
+        // `--relative`: the text output prints that one
+        if flag(a, "relative") { v["print"] = json!("relative"); }
+        Ok(v)
     }
 
     pub(crate) fn saved_id(&self, i: usize) -> R<String> { self.docs[i].id.clone().ok_or_else(|| fail("not_yet", "this document is created when the script ends; move or rename it in the next run")) }
